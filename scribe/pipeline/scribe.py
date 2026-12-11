@@ -570,7 +570,21 @@ def ribbon(lines, keys, total, n: int = 180):
             if ov > 0:
                 acc[i][ln["k"]] = acc[i].get(ln["k"], 0) + ov
     s = "".join(digits[keys.index(max(o, key=o.get))] if o and max(o, key=o.get) in keys[:36] else "." for o in acc)
-    return {"keys": keys, "s": s}
+    # w: every speaker's share of each slice in tenths (len(keys) base-36 digits per slice), so a long session,
+    # where the DM holds the floor in nearly every slice, still shows when the players talked.
+    # Largest remainders make each slice's digits sum to 10; the app mirrors this exactly.
+    w = []
+    for o in acc:
+        tot = sum(o.get(k, 0) for k in keys)
+        if tot <= 0:
+            w.append("0" * len(keys))
+            continue
+        raw = [o.get(k, 0) / tot * 10 for k in keys]
+        base = [math.floor(r) for r in raw]
+        for j in sorted(range(len(keys)), key=lambda j: (-(raw[j] - base[j]), j))[:10 - sum(base)]:
+            base[j] += 1
+        w.append("".join(digits[b] for b in base))  # 0-9, and "a" for a slice one person had alone
+    return {"keys": keys, "s": s, "w": "".join(w)}
 
 
 def cmd_pack(args):

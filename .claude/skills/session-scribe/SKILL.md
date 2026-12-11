@@ -59,8 +59,9 @@ All work files go in `.scribe-work/` at the repository root (it is gitignored). 
    Skip the file if no player has a voice yet. The number of speakers is usually the DM plus
    the players present; ask if guests joined or someone was missing.
 
-4. **Transcribe.** It runs at roughly 7–8× real time on 4 CPU cores (a 4-hour session takes
-   about 30 minutes), so start it with `run_in_background: true` and wait for it to finish:
+4. **Transcribe.** It runs at about 8.5× real time on 4 CPU cores (a 4-hour session takes
+   about 30 minutes and up to 4.2 GB of memory), so start it with `run_in_background: true` and
+   wait for it to finish:
    ```bash
    .scribe-work/venv/bin/python scribe/pipeline/scribe.py transcribe '<audio or Craig zip>' \
      --speakers <N> --voices .scribe-work/<YYYYMMDD>/voices.json --out .scribe-work/<YYYYMMDD>/out
@@ -68,7 +69,7 @@ All work files go in `.scribe-work/` at the repository root (it is gitignored). 
    - Craig zip or folder of tracks: the same command; `--speakers` is not needed.
    - Not English: add `--asr parakeet-v3` (25 European languages).
    - Leave out `--voices` when there is no voices.json.
-   - Low memory: add `--threads 2`.
+   - It needs about 4.5 GB of free memory for 4 hours of audio. If the machine has less, tell the user.
    The log ends with one line per speaker (`S1: … -> Morgan (voice match 0.97)`). A
    "close call" is fine: the DM confirms it in the app.
 

@@ -40,7 +40,7 @@ recording ──► pipeline (local, free) ──► transcript.json ──► a
      ```
      Then open the app, press **Add a session**, and drop in `out/transcript.json`.
      `voices.json` comes from the app's Table page once you have named speakers once.
-     The first run downloads about 700 MB of models.
+     The first run downloads about 700 MB of models. A 4-hour recording needs about 4.5 GB of free memory.
    - **Already have a transcript?** Paste it into **Add a session**: "Name: line" text,
      `[0:12:03] Name: line`, WebVTT/SRT subtitles, or JSON with speaker segments (Otter,
      Zoom, Discord bots and Gemini all produce one of these).
@@ -94,7 +94,8 @@ noise, not from a real table:
 | Word error rate | 7.9%, inflated by how numbers are written ("19 plus 4") and by words the synthetic voices slurred |
 | Known voices named in a new session | 3 of 4 named correctly; the 4th flagged as a close call (correct guess, for you to confirm) |
 | Craig multi-track | every line named correctly (each track is one person) |
-| Speed, 4 CPU cores | about 7.5× faster than real time on 20 minutes of audio, so a 4-hour session takes about 30 minutes |
+| A 4-hour session (the test scene repeated for 3 h 59 m) | right speaker 92% and word error rate 8.7%, steady from the first 20 minutes to the last; all five voices named from their voiceprints |
+| Speed and memory, 4 CPU cores | 8.5× faster than real time: the 4-hour session took 28 minutes and at most 4.2 GB of memory |
 
 Real tables are harder: people talk over each other, players do voices, and a phone far
 from a quiet player hears little. Craig avoids most of that. Fantasy names are often

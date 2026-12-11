@@ -156,12 +156,39 @@ function ribbonOf(lines, keys, total) {
     const a = Math.max(0, Math.floor(l.s / T * n)), b = Math.min(n - 1, Math.floor(l.e / T * n));
     for (let i = a; i <= b; i++) { const ov = Math.min(l.e, (i + 1) * T / n) - Math.max(l.s, i * T / n); if (ov > 0) acc[i][l.k] = (acc[i][l.k] || 0) + ov; }
   }
-  return {keys, s: acc.map(o => { const k = Object.keys(o).sort((x, y) => o[y] - o[x])[0]; const i = keys.indexOf(k); return k == null || i < 0 ? '.' : i.toString(36); }).join('')};
+  // w: each speaker's share of each slice in tenths, keys.length base-36 digits per slice (mirrors scribe.py)
+  const w = acc.map(o => {
+    const tot = keys.reduce((a, k) => a + (o[k] || 0), 0);
+    if (!(tot > 0)) return '0'.repeat(keys.length);
+    const raw = keys.map(k => (o[k] || 0) / tot * 10), base = raw.map(Math.floor);
+    const order = keys.map((_, j) => j).sort((a, b) => ((raw[b] - base[b]) - (raw[a] - base[a])) || (a - b));
+    for (const j of order.slice(0, 10 - base.reduce((a, b) => a + b, 0))) base[j]++;
+    return base.map(b => b.toString(36)).join('');
+  }).join('');
+  return {keys, s: acc.map(o => { const k = Object.keys(o).sort((x, y) => o[y] - o[x])[0]; const i = keys.indexOf(k); return k == null || i < 0 ? '.' : i.toString(36); }).join(''), w};
 }
 function ribbonSvg(s, big) {
   const r = s.ribbon, cls = `ribbon${big ? ' big' : ''}`;
   if (!r || !r.s) return `<span class="${cls}"></span>`;
-  const m = spkMap(s), n = r.s.length; let out = '';
+  const m = spkMap(s), n = r.s.length, K = Array.isArray(r.keys) ? r.keys.length : 0; let out = '';
+  if (K && typeof r.w === 'string' && r.w.length === n * K) {
+    // stacked shares: who talked how much in each slice (60 columns on a card, 180 on the session page)
+    const g = big ? 1 : Math.max(1, Math.round(n / 60)), cols = Math.ceil(n / g), sps = r.keys.map(k => spk(m, k));
+    for (let c = 0; c < cols; c++) {
+      const sum = new Array(K).fill(0);
+      for (let i = c * g; i < Math.min(n, (c + 1) * g); i++) for (let j = 0; j < K; j++) { const d = parseInt(r.w[i * K + j], 36); if (d > 0 && !sps[j].ignore) sum[j] += d; }
+      const tot = sum.reduce((a, b) => a + b, 0); if (!tot) continue;
+      const x = (c / cols * 100).toFixed(3), wd = (100 / cols + .05).toFixed(3), parts = []; let y = 0;
+      for (let j = 0; j < K; j++) {
+        if (!sum[j]) continue;
+        const h = sum[j] / tot * 100;
+        out += `<rect x="${x}%" y="${y.toFixed(2)}%" width="${wd}%" height="${(h + .4).toFixed(2)}%" fill="${pig(sps[j].color)}"/>`;
+        y += h; parts.push(`${sps[j].label} ${Math.round(h)}%`);
+      }
+      if (big) out += `<rect x="${x}%" y="0" width="${wd}%" height="100%" fill="transparent"><title>${hms(c / cols * (+s.duration || 0))} · ${esc(parts.join(', '))}</title></rect>`;
+    }
+    return `<svg class="${cls}" preserveAspectRatio="none" ${big ? 'data-scrub role="img" aria-label="Who spoke when; click to jump"' : 'aria-hidden="true"'}>${out}</svg>`;
+  }
   for (let i = 0; i < n;) {
     let j = i; while (j < n && r.s[j] === r.s[i]) j++;
     if (r.s[i] !== '.') { const k = r.keys[parseInt(r.s[i], 36)], sp = spk(m, k); if (!sp.ignore) out += `<rect x="${(i / n * 100).toFixed(3)}%" width="${((j - i) / n * 100 + .05).toFixed(3)}%" height="100%" fill="${pig(sp.color)}"><title>${esc(sp.label)}</title></rect>`; }
@@ -263,7 +290,7 @@ async function loadLines(sid) {
   const lines = snap.docs.sort((a, b) => a.id < b.id ? -1 : 1).flatMap(d => d.data().lines || []);
   S.chunks.set(sid, lines);
   const s = sess(sid);
-  if (s && !s.ribbon && lines.length) patch(`${P.sessions(S.cid)}/${sid}`, {ribbon: ribbonOf(lines, (s.speakers || []).map(x => x.key), s.duration)});
+  if (s && (!s.ribbon || typeof s.ribbon.w !== 'string') && lines.length) patch(`${P.sessions(S.cid)}/${sid}`, {ribbon: ribbonOf(lines, (s.speakers || []).map(x => x.key), s.duration)});
   return lines;
 }
 async function rewriteLines(sid, fn) { // fn(lines) -> lines, saved back chunk by chunk (only changed chunks)

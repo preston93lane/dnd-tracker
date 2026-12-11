@@ -157,6 +157,26 @@ mark{background:light-dark(#ffe27a,#7a6416);color:inherit;border-radius:3px}
 pre{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;overflow-x:auto;font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere}
 code{overflow-wrap:anywhere}
 .empty{padding:34px;text-align:center;color:var(--mu);border:1px dashed var(--line);border-radius:var(--r)}
+/* players: what they know, secrets, notes */
+.asplayer{background:light-dark(#e6ecfb,#18234a);color:var(--ink);font-size:15px;padding:6px max(4vw,16px);display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap}
+.kicker{font-size:14px;letter-spacing:.08em;text-transform:uppercase;color:var(--seal);margin:0 0 6px;font-weight:700}
+.eyeoff{width:15px;height:15px;vertical-align:-2px;color:var(--mu);flex:none}
+.pubbox{border:1px solid var(--line);border-left:4px solid var(--lapis);border-radius:var(--r);padding:12px 16px 16px;margin:0;display:grid;gap:10px;background:var(--bg)}
+.pubbox legend{font-family:var(--title);font-weight:700;font-size:19px;padding:0 6px}
+.pubbox h4{margin:6px 0 0;font-family:var(--title);font-size:17px}
+.check{display:flex;gap:9px;align-items:center;cursor:pointer;min-height:36px}.check input{width:auto;min-height:0;margin:0}
+.secret{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center}
+.secret .st{font-size:13px;color:var(--mu);white-space:nowrap}.secret .st.ok{color:var(--ok);font-weight:700}
+.hist li.off{opacity:.55}.hist li.off::before{background:var(--mu)}
+.hist .fh{min-height:30px;padding:2px 9px;font-size:13px;margin-top:4px}
+.notes{display:grid;gap:12px}
+.note{border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;background:var(--bg);display:grid;gap:8px}
+.note h3{font-size:19px}
+.note .nb{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16em;overflow:hidden}
+.quick{display:grid;gap:8px}.quick textarea{min-height:76px}
+a.lk{color:inherit;text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--lapis) 55%,transparent);text-underline-offset:2px}
+a.lk:hover{color:var(--lapis)}
+details summary{cursor:pointer;color:var(--lapis)}details ol{margin:8px 0 0;padding-left:20px;display:grid;gap:6px}
 @media(max-width:900px){.two,.codex{grid-template-columns:minmax(0,1fr)}.rail,.elist{position:static;max-height:none}.elist{max-height:340px}}
 @media(max-width:600px){.chapter{grid-template-columns:minmax(0,1fr)}.chapter .no{grid-row:auto;font-size:30px}.steps,.grid2{grid-template-columns:minmax(0,1fr)}
  .ln{grid-template-columns:58px minmax(0,1fr);gap:2px 8px}.ln .t{grid-column:1/-1}.spk{grid-template-columns:minmax(0,1fr)}.bar{grid-template-columns:90px minmax(0,1fr) 70px}
@@ -174,9 +194,11 @@ code{overflow-wrap:anywhere}
   <a href="#changes" data-v="changes">Lore changes <span class="badge" id="pend" hidden></span></a>
   <a href="#ask" data-v="ask">Ask</a>
   <a href="#table" data-v="table">Table</a>
+  <a href="#notes" data-v="notes" hidden>My notes</a>
  </nav>
  <claude-share></claude-share>
 </div></header>
+<div class="asplayer" id="asPlayer" hidden><span>You are seeing what your players see.</span> <button class="btn small" data-a="previewOff">Back to the DM's desk</button></div>
 <div class="preview" id="previewNote" hidden>Preview mode: open this page inside Claude to save your campaign and use Claude. Nothing here is kept.</div>
 <main id="view"><div class="wrap"><div class="hero"><div><h1>Opening the chronicle…</h1><p class="mu">Loading your campaigns.</p></div></div></div></main>
 <div id="toast" hidden></div>

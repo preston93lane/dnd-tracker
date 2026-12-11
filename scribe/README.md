@@ -80,8 +80,30 @@ Everything lives in the artifact's database, under `campaigns/<id>/…`. A sampl
 "Sample: The Shattered Crown", came from the pipeline's test run. Delete it from its Table
 page when you no longer want it.
 
-Sharing: anyone you share the artifact with can read the whole campaign, DM notes included.
-Keep it private, or export recaps for players with **Copy recap for players**.
+## Sharing with players, without spoilers
+
+Turn on **Share with your players** on the Table page, share sessions from their pages, then
+invite players with the artifact's Share menu. Each player signs in with their own Claude
+account, and anything they ask Claude runs on their own plan.
+
+- **What players get**: the recaps you share (and their transcripts, unless you turn that
+  off), a codex of everyone and everything the party has met with what they learned and when,
+  an **Ask** page, and **My notes** for private notes and a one-click journal entry in their
+  character's voice. Names in recaps and notes link to the codex. Notes download as Markdown
+  or an Obsidian vault.
+- **What stays with you**: your summaries and DM notes, entries the party has not met,
+  spoilers, prep ideas, beats, insights and voiceprints.
+- **Spoilers**: each codex entry has a list of spoilers (a twist, a true name, the next step of
+  a plan). After each session Claude checks, in a separate DM-only question, which ones the party
+  learned at the table, and proposes lifting the tag as a lore change. You can also lift a tag
+  yourself, hide a single fact, or write a summary for players.
+- **How it is kept safe**: your records stay under `campaigns/`, which the database rules let
+  only you, the owner, read. While sharing is on, your open page copies the party's view to
+  `party/`, which every viewer can read. A player's page, and the Claude it asks, read only that
+  copy, so there is nothing secret for them to find. **See it as a player** shows you that copy.
+- **Viewers or Editors**: invite players as Viewers. Their notes stay in their own browser.
+  Editors get notes that follow them to every device, but an Editor can also change the page
+  itself, so make someone an Editor only if you would trust them with your notes.
 
 ## How well it works
 

@@ -75,8 +75,9 @@ Do these first, while it is just one table:
    phone recording with cross-talk is the test that matters.
 2. Hands-free intake: a scheduled Claude Code task that checks a Dropbox or Drive folder after
    game night, transcribes any new recording, and uploads it. It is free on the same plan.
-3. Player view: share the artifact read-only and move DM notes behind a database rule, so
-   players see recaps and the codex but not secrets.
+3. Player view: done. A spoiler-free party copy behind database rules, player Ask, private notes
+   and journal entries (see the README). Next: notes that sync for Viewers too, which needs the
+   platform to let Viewers write their own space.
 4. Codex views: a timeline, a quest log, and character arcs. The data is already in each
    entry's history.
 5. Recap email drafts to players, through the Gmail connector, from Claude Code.

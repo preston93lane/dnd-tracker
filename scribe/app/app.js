@@ -1,7 +1,10 @@
 /* Session Scribe: campaign chronicle, codex and lore-change review for tabletop sessions.
    Storage: the artifact database (db). Brains: Claude through `sample` on the viewer's own plan.
-   Data lives under campaigns/<cid>/{players,entities,sessions,changes}, transcript lines under
-   campaigns/<cid>/sessions/<sid>/chunks/<nnn> (about 30 minutes each). */
+   The DM's records live under campaigns/<cid>/{players,entities,sessions,changes}, transcript lines under
+   campaigns/<cid>/sessions/<sid>/chunks/<nnn> (about 30 minutes each). Only the artifact's owner can read them.
+   What players may read, the DM's page copies to party/<cid>/... in the same shapes with nothing secret in it;
+   every viewer can read party/. A player's own notes: data/users/<id>/<cid>/notes/<nid> when they may write
+   there (Editors), otherwise this browser's storage. */
 {
 /* ======================================================================= helpers */
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -15,6 +18,9 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
 const niceDate = s => { if (!s) return ''; const [y, m, d] = String(s).split('-').map(Number); if (!y) return s; return new Date(y, (m || 1) - 1, d || 1).toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'}); };
 const lget = k => { try { return localStorage.getItem(k); } catch { return null; } };
 const lset = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+const LS = (() => { try { localStorage.setItem('scribe.t', '1'); localStorage.removeItem('scribe.t'); return true; } catch { return false; } })();
+// JSON with sorted keys: compares a stored document with the one we would write
+const stable = v => Array.isArray(v) ? `[${v.map(stable).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).filter(k => v[k] !== undefined).sort().map(k => JSON.stringify(k) + ':' + stable(v[k])).join(',')}}` : JSON.stringify(v ?? null);
 const PIG = ['#3563e9', '#e2492f', '#1fa37a', '#d4a017', '#c2417f', '#7a5af0', '#179cb3', '#9a6a44'];
 const pig = i => PIG[((+i || 0) % PIG.length + PIG.length) % PIG.length];
 const TYPES = {pc: 'Player characters', npc: 'NPCs', location: 'Places', faction: 'Factions', item: 'Items', quest: 'Quests', creature: 'Creatures', lore: 'Lore'};
@@ -23,7 +29,8 @@ const STATUS = {quest: ['active', 'completed', 'failed', 'abandoned'], location:
   _: ['alive', 'dead', 'missing', 'captured', 'cursed', 'unknown']};
 const statuses = t => STATUS[t] || STATUS._;
 const ATT = ['hostile', 'unfriendly', 'indifferent', 'friendly', 'helpful', 'allied'];
-const KIND_LABEL = {status: 'Status', attitude: 'Attitude toward the party', level: 'Level', holder: 'Now held by', quest: 'Quest', new: 'New entry', fact: 'New fact', relation: 'Relationship'};
+const KIND_LABEL = {status: 'Status', attitude: 'Attitude toward the party', level: 'Level', holder: 'Now held by', quest: 'Quest', new: 'New entry', fact: 'New fact', relation: 'Relationship', reveal: 'Spoiler learned'};
+const EYE_OFF = `<svg class="eyeoff" viewBox="0 0 16 16" role="img" aria-label="Hidden from players"><title>Hidden from players</title><path d="M1.8 8S4 4.2 8 4.2 14.2 8 14.2 8 12 11.8 8 11.8 1.8 8 1.8 8z" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="8" r="1.9" fill="currentColor"/><path d="M2.6 13.4 13.4 2.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
 const SEAL = `<svg class="sealmark" viewBox="0 0 16 16" aria-label="DM callout"><circle cx="8" cy="8" r="7" fill="var(--seal)"/><path d="M5 8.2l2 2 4-4.4" stroke="#fff" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 let toastT;
@@ -76,12 +83,15 @@ function MemDB() {
 
 /* ======================================================================= state */
 const S = {db: null, sample: null, dl: null, mem: false, tools: false,
+  owner: null, canEdit: false, uid: null, player: false, preview: false, wantCid: null, backHash: '', campsUnsub: null,
   camps: [], campsReady: false, cid: null, camp: null, players: [], ents: [], sessions: [], changes: [],
-  ready: {players: false, ents: false, sessions: false, changes: false}, unsub: [], chunks: new Map(),
-  view: 'chronicle', arg: null, stab: 'recap', tf: {q: '', spk: ''}, cf: {type: 'all', q: ''}, job: null, ask: [], askBusy: null, slow: false};
+  ready: {players: false, ents: false, sessions: false, changes: false}, fresh: {players: false, ents: false, sessions: false, changes: false}, unsub: [], chunks: new Map(),
+  view: 'chronicle', arg: null, stab: 'recap', tf: {q: '', spk: ''}, cf: {type: 'all', q: ''}, nf: {q: ''}, job: null, ask: [], askBusy: null, slow: false};
+// a player's page (and the DM's preview of it) reads the party's copy; the DM's page reads the DM's records
+const base = c => `${S.player ? 'party' : 'campaigns'}/${c}`;
 const P = {
-  camp: c => `campaigns/${c}`, players: c => `campaigns/${c}/players`, ents: c => `campaigns/${c}/entities`,
-  sessions: c => `campaigns/${c}/sessions`, chunks: (c, s) => `campaigns/${c}/sessions/${s}/chunks`, changes: c => `campaigns/${c}/changes`,
+  camp: c => base(c), players: c => `${base(c)}/players`, ents: c => `${base(c)}/entities`,
+  sessions: c => `${base(c)}/sessions`, chunks: (c, s) => `${base(c)}/sessions/${s}/chunks`, changes: c => `campaigns/${c}/changes`,
 };
 const D = p => S.db.doc(p), C = p => S.db.collection(p);
 const sess = id => S.sessions.find(s => s.id === id);
@@ -90,9 +100,11 @@ const player = id => S.players.find(p => p.id === id);
 const dm = () => S.players.find(p => p.role === 'dm');
 const pending = () => S.changes.filter(c => c.state === 'pending');
 const dbErr = e => { const c = e?.code; toast(c === 'quota_exceeded' ? 'The campaign database is full. Delete old sessions or transcripts to make room.' : c === 'resource_exhausted' ? 'Saving too fast; wait a moment and try again.' : `Could not save (${c || 'error'}).`, 6000); };
-const save = async (path, data) => { try { await D(path).set(data); return true; } catch (e) { dbErr(e); return false; } };
-const patch = async (path, data) => { try { await D(path).update(data); return true; } catch (e) { dbErr(e); return false; } };
-const del = async path => { try { await D(path).delete(); return true; } catch (e) { dbErr(e); return false; } };
+// a player's page never writes shared records: only their own notes
+const mayWrite = path => !S.player || path.startsWith('data/users/');
+const save = async (path, data) => { if (!mayWrite(path)) return false; try { await D(path).set(data); return true; } catch (e) { dbErr(e); return false; } };
+const patch = async (path, data) => { if (!mayWrite(path)) return false; try { await D(path).update(data); return true; } catch (e) { dbErr(e); return false; } };
+const del = async path => { if (!mayWrite(path)) return false; try { await D(path).delete(); return true; } catch (e) { dbErr(e); return false; } };
 
 /* ======================================================================= speakers, names, callouts */
 function spkMap(s) {
@@ -167,7 +179,7 @@ function ribbonOf(lines, keys, total) {
   }).join('');
   return {keys, s: acc.map(o => { const k = Object.keys(o).sort((x, y) => o[y] - o[x])[0]; const i = keys.indexOf(k); return k == null || i < 0 ? '.' : i.toString(36); }).join(''), w};
 }
-function ribbonSvg(s, big) {
+function ribbonSvg(s, big, scrub = big) {
   const r = s.ribbon, cls = `ribbon${big ? ' big' : ''}`;
   if (!r || !r.s) return `<span class="${cls}"></span>`;
   const m = spkMap(s), n = r.s.length, K = Array.isArray(r.keys) ? r.keys.length : 0; let out = '';
@@ -187,14 +199,14 @@ function ribbonSvg(s, big) {
       }
       if (big) out += `<rect x="${x}%" y="0" width="${wd}%" height="100%" fill="transparent"><title>${hms(c / cols * (+s.duration || 0))} · ${esc(parts.join(', '))}</title></rect>`;
     }
-    return `<svg class="${cls}" preserveAspectRatio="none" ${big ? 'data-scrub role="img" aria-label="Who spoke when; click to jump"' : 'aria-hidden="true"'}>${out}</svg>`;
+    return `<svg class="${cls}" preserveAspectRatio="none" ${scrub ? 'data-scrub role="img" aria-label="Who spoke when; click to jump"' : big ? 'role="img" aria-label="Who spoke when"' : 'aria-hidden="true"'}>${out}</svg>`;
   }
   for (let i = 0; i < n;) {
     let j = i; while (j < n && r.s[j] === r.s[i]) j++;
     if (r.s[i] !== '.') { const k = r.keys[parseInt(r.s[i], 36)], sp = spk(m, k); if (!sp.ignore) out += `<rect x="${(i / n * 100).toFixed(3)}%" width="${((j - i) / n * 100 + .05).toFixed(3)}%" height="100%" fill="${pig(sp.color)}"><title>${esc(sp.label)}</title></rect>`; }
     i = j;
   }
-  return `<svg class="${cls}" preserveAspectRatio="none" ${big ? 'data-scrub role="img" aria-label="Who spoke when; click to jump"' : 'aria-hidden="true"'}>${out}</svg>`;
+  return `<svg class="${cls}" preserveAspectRatio="none" ${scrub ? 'data-scrub role="img" aria-label="Who spoke when; click to jump"' : big ? 'role="img" aria-label="Who spoke when"' : 'aria-hidden="true"'}>${out}</svg>`;
 }
 
 /* ======================================================================= transcript import */
@@ -301,6 +313,7 @@ async function rewriteLines(sid, fn) { // fn(lines) -> lines, saved back chunk b
     if (JSON.stringify(after) !== before) { await save(`${P.chunks(S.cid, sid)}/${d.id}`, {...d.data(), lines: after}); changed++; }
   }
   S.chunks.delete(sid);
+  if (changed) await patch(`${P.sessions(S.cid)}/${sid}`, {linesV: (+sess(sid)?.linesV || 0) + 1}); // players' copy follows
   return changed;
 }
 
@@ -314,13 +327,18 @@ function rosterText() {
   const rows = S.players.filter(p => p.role !== 'dm').map(p => `- ${p.name}${p.character ? ` plays ${p.character}` : ''}${p.blurb ? ` (${p.blurb})` : ''}`);
   return `The DM is ${d ? d.name : 'unknown'}.\nPlayers:\n${rows.join('\n') || '- (none listed)'}`;
 }
-function codexBrief(text, limit = 12000) {
+// table = for reading a session: the party's side of each entry only (no aliases, which can give away a
+// secret identity); entries the party has not met appear by name alone, so Claude can match the spelling.
+function codexBrief(text, limit = 12000, table = false) {
   const low = norm(text);
-  const rows = S.ents.map(e => ({e, hit: [e.name, ...(e.aliases || [])].some(n => { const f = core(n).split(' ')[0]; return f.length > 2 && low.includes(f); })}))
+  const rows = S.ents.map(e => ({e, hit: [e.name, ...(table ? [] : e.aliases || [])].some(n => { const f = core(n).split(' ')[0]; return f.length > 2 && low.includes(f); })}))
     .sort((a, b) => (b.hit - a.hit) || ((b.e.updated || 0) - (a.e.updated || 0)));
   let out = '';
   for (const {e} of rows) {
-    const l = `${e.name} | ${e.type} | ${e.status || '-'} | ${e.attitude || '-'}${e.aliases?.length ? ' | aka ' + e.aliases.join(', ') : ''}\n`;
+    let l;
+    if (table && !known(e)) l = `${e.name} | ${e.type} | [not met yet]\n`;
+    else if (table) { const v = pubEntity(e); l = `${e.name} | ${e.type} | ${v.status || '-'} | ${v.attitude || '-'}\n`; }
+    else l = `${e.name} | ${e.type} | ${e.status || '-'} | ${e.attitude || '-'}${e.aliases?.length ? ' | aka ' + e.aliases.join(', ') : ''}${!S.player && !known(e) ? ' | hidden from players' : ''}\n`;
     if (out.length + l.length > limit) break; out += l;
   }
   return out || '(empty: nothing recorded yet)';
@@ -340,10 +358,10 @@ const partPrompt = (s, i, n, text, brief) => `You are the chronicler for a table
 Campaign: ${S.camp.name}${S.camp.system ? ` (${S.camp.system})` : ''}. Session ${s.no}.
 ${rosterText()}
 
-Codex entries already recorded (name | type | status | attitude toward the party | aliases):
+Codex entries already recorded (name | type | status | attitude toward the party):
 ${brief}
 
-The transcript comes from speech-to-text, so names can be misspelled; prefer the codex spelling. Times are h:mm:ss from the start of the session. Lines tagged [CALLOUT?] contain phrases DMs use to announce changes: check each one.
+The transcript comes from speech-to-text, so names can be misspelled; prefer the codex spelling. Entries marked [not met yet] are the DM's preparation: use such a name when the transcript mentions it, but take every detail from the transcript alone. Times are h:mm:ss from the start of the session. Lines tagged [CALLOUT?] contain phrases DMs use to announce changes: check each one.
 
 TRANSCRIPT PART ${i + 1}/${n}
 ${text}
@@ -393,6 +411,17 @@ Reply with only one JSON object of this shape:
 "pacing":"one or two sentences on the session's pacing and balance of combat, roleplay and exploration"}
 Use 8 to 20 beats, 3 to 6 highlights, one award per player, 3 to 5 prep ideas. Use only what the notes support.`;
 
+const revealPrompt = (s, notes, open) => `A DM keeps secrets about their tabletop campaign "${S.camp.name}" until the players find them out. From the notes on session ${s.no} below, decide which of these secrets the players clearly learned during the session.
+
+SECRETS NOT YET REVEALED
+${open.map(({e, x}) => `[${x.id}] ${e.name}: ${x.text}`).join('\n')}
+
+WHAT HAPPENED AT THE TABLE (notes taken from the session transcript)
+${notes.map(n => [...(n.scenes || []).map(c => `${c.at} ${c.title}: ${c.summary}`), ...(n.events || []).map(v => `${v.at} ${v.text}`),
+    ...(n.changes || []).map(c => `${c.at} ${c.entity}: ${c.text}${c.quote ? ` ("${c.quote}")` : ''}`)].join('\n')).join('\n').slice(0, 150000)}
+END OF NOTES
+
+Reply with only a JSON array with one item per secret the players learned: [{"id":"the secret's id from the list","at":"h:mm:ss","quote":"the words from the notes that show it came out","confidence":0.8}]. Count a secret only when the notes show the players were told it or found it out; hints, rumours and guesses do not count. Reply [] when none came out.`;
 function mergeChanges(list) {
   const out = new Map();
   for (const c of list) {
@@ -417,9 +446,9 @@ async function analyze(sid) {
   const lines = await loadLines(sid), m = spkMap(s), rewrite = s.status === 'analyzed';
   const use = lines.filter(l => !spk(m, l.k).ignore);
   if (!use.length) return toast('This session has no transcript lines to read.');
-  const parts = splitParts(use, m), brief = codexBrief(use.map(l => l.t).join(' '));
+  const parts = splitParts(use, m), brief = codexBrief(use.map(l => l.t).join(' '), 12000, true), open = openSecrets().slice(0, 150);
   const ctl = new AbortController();
-  S.job = {sid, ctl, steps: parts.map((_, i) => ({t: `Read part ${i + 1} of ${parts.length}`, st: ''})).concat([{t: 'Write the recap and awards', st: ''}, {t: 'Save the records and proposed lore changes', st: ''}]), chars: 0};
+  S.job = {sid, ctl, steps: parts.map((_, i) => ({t: `Read part ${i + 1} of ${parts.length}`, st: ''})).concat([{t: 'Write the recap and awards', st: ''}, ...(open.length ? [{t: 'Check which spoilers the party learned', st: ''}] : []), {t: 'Save the records and proposed lore changes', st: ''}]), chars: 0};
   render();
   const step = (i, st) => { S.job.steps[i].st = st; paintJob(); };
   try {
@@ -431,35 +460,56 @@ async function analyze(sid) {
     const tot = Object.values(talk).reduce((a, b) => a + b, 0) || 1;
     const stats = `${dur(s.duration)} recorded; talk share: ` + Object.entries(talk).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${spk(m, k).label} ${Math.round(v / tot * 100)}%`).join(', ');
     const prevS = S.sessions.filter(x => x.no < s.no && x.recap?.short).sort((a, b) => b.no - a.no)[0];
-    const ns = parts.length + 1, ss = parts.length + 2;
-    step(ns - 1, 'go');
+    const ns = parts.length, ss = S.job.steps.length - 1;
+    step(ns, 'go');
     const syn = await S.sample.json(synthPrompt(s, notes, stats, prevS ? `${prevS.recap.short}` : ''), {...opts(), onText: ({text}) => { if (S.job) { S.job.chars = text.length; paintJob(); } }});
-    step(ns - 1, 'ok'); step(ss - 1, 'go');
-    await saveAnalysis(s, notes, syn || {});
-    step(ss - 1, 'ok');
+    step(ns, 'ok');
+    let reveals = [];
+    if (open.length) { // a separate, DM-only question: the recap above was written without the secrets
+      step(ns + 1, 'go');
+      try { reveals = await S.sample.json(revealPrompt(s, notes, open), opts()); } catch (e) { if (e?.code === 'cancelled') throw e; }
+      step(ns + 1, 'ok');
+    }
+    step(ss, 'go');
+    await saveAnalysis(s, notes, syn || {}, Array.isArray(reveals) ? reveals : [], open);
+    step(ss, 'ok');
     toast('The recap is written. Review the proposed lore changes.');
     S.stab = 'recap';
   } catch (e) {
     if (e?.code !== 'cancelled') toast(claudeErr(e), 7000);
   } finally { S.job = null; render(); }
 }
-async function saveAnalysis(s, notes, syn) {
+async function saveAnalysis(s, notes, syn, reveals = [], open = []) {
   const arr = k => notes.flatMap(n => Array.isArray(n[k]) ? n[k] : []);
   const changes = mergeChanges(arr('changes'));
   for (const c of S.changes.filter(c => c.sid === s.id && c.state === 'pending')) await del(`${P.changes(S.cid)}/${c.id}`);
   let n = 0;
   for (const c of changes) {
     const e = findEntity(c.entity, c.type);
-    const kind = KIND_LABEL[c.kind] ? c.kind : 'fact';
+    let kind = KIND_LABEL[c.kind] && c.kind !== 'reveal' ? c.kind : 'fact';
     let value = String(c.value ?? '').trim().toLowerCase();
     value = SYN[value] || value;
     if (kind === 'level') value = String(parseInt(value.replace(/\D+/g, ' ')) || '');
     if (kind === 'attitude' && !ATT.includes(value)) continue;
-    if (e && (kind === 'new' || ((kind === 'status' || kind === 'quest') && e.status === value) || (kind === 'attitude' && e.attitude === value) || (kind === 'level' && String(e.level || '') === value))) continue;
+    // an entry the DM prepared but the party had not met: meeting it is news for the players
+    if (e && kind === 'new') { if (known(e)) continue; kind = 'fact'; }
+    // nothing to change only when both the DM's record and what the players know already say so
+    const v = e && pubEntity(e);
+    if (e && (((kind === 'status' || kind === 'quest') && e.status === value && v.status === value) || (kind === 'attitude' && e.attitude === value && v.attitude === value) || (kind === 'level' && String(e.level || '') === value))) continue;
     const id = 'x-' + uid();
     await save(`${P.changes(S.cid)}/${id}`, {id, sid: s.id, no: s.no, entity: String(c.entity).slice(0, 120), type: TYPES[c.type] ? c.type : (e?.type || 'lore'), kind, value: kind === 'holder' || kind === 'relation' ? String(c.value || '') : value,
       text: String(c.text || '').slice(0, 600), quote: String(c.quote || '').slice(0, 400), at: secs(c.at), speaker: String(c.speaker || ''), callout: !!c.callout, confidence: Math.max(0, Math.min(1, +c.confidence || .5)),
       entityId: e?.id || null, state: 'pending', created: Date.now()});
+    n++;
+  }
+  const told = new Set();
+  for (const r of reveals) {
+    const hit = open.find(o => o.x.id === String(r?.id || ''));
+    if (!hit || told.has(hit.x.id) || (+r.confidence || 0) < .4) continue;
+    told.add(hit.x.id);
+    const id = 'x-' + uid();
+    await save(`${P.changes(S.cid)}/${id}`, {id, sid: s.id, no: s.no, entity: hit.e.name, type: hit.e.type, kind: 'reveal', value: '', secretId: hit.x.id, text: String(hit.x.text).slice(0, 600),
+      quote: String(r.quote || '').slice(0, 400), at: secs(r.at), speaker: '', callout: false, confidence: Math.max(0, Math.min(1, +r.confidence || .5)), entityId: hit.e.id, state: 'pending', created: Date.now()});
     n++;
   }
   const fixes = []; const seen = new Set();
@@ -482,14 +532,17 @@ const pickF = (o, ks) => Object.fromEntries(ks.map(k => [k, o[k] === undefined ?
 async function applyChange(id, over = {}) {
   const c = {...S.changes.find(x => x.id === id), ...over};
   let e = (c.entityId && ent(c.entityId)) || findEntity(c.entity, c.type), created = false, before = null;
-  if (!e) { e = {id: 'e-' + uid(), name: c.entity, type: c.type || 'lore', aliases: [], status: statuses(c.type)[0], attitude: '', summary: c.text || '', notes: '', tags: [], history: [], firstSeen: c.sid, created: Date.now()}; created = true; }
-  else { e = clone(e); before = pickF(e, ['status', 'attitude', 'level', 'holder', 'relations', 'lastSeen']); }
+  if (!e) { e = {id: 'e-' + uid(), name: c.entity, type: c.type || 'lore', aliases: [], status: statuses(c.type)[0], attitude: '', summary: c.text || '', notes: '', tags: [], history: [], firstSeen: c.sid, pub: {known: true}, created: Date.now()}; created = true; }
+  else { e = clone(e); before = pickF(e, ['status', 'attitude', 'level', 'holder', 'relations', 'lastSeen']); before.known = typeof e.pub?.known === 'boolean' ? e.pub.known : null; }
   if (c.kind === 'status' || c.kind === 'quest') e.status = c.value || e.status;
   if (c.kind === 'attitude' && ATT.includes(c.value)) e.attitude = c.value;
   if (c.kind === 'level' && +c.value) e.level = +c.value;
   if (c.kind === 'holder') e.holder = c.value;
   if (c.kind === 'relation' && c.value) e.relations = [...(e.relations || []), c.value];
-  e.history = [...(e.history || []), {cid: c.id, sid: c.sid, no: c.no, at: c.at, kind: c.kind, value: c.value, text: c.text, quote: c.quote}];
+  let rid = null;
+  if (c.kind === 'reveal') { const x = secretsOf(e).find(y => y.id === c.secretId); if (x && !x.revealed) { x.revealed = {sid: c.sid, no: c.no, at: c.at, cid: c.id}; rid = x.id; } }
+  if (!known(e)) e.pub = {...(e.pub || {}), known: true}; // the table has met it now
+  e.history = [...(e.history || []), {cid: c.id, sid: c.sid, no: c.no, at: c.at, kind: c.kind, value: c.value, text: c.text, quote: c.quote, ...(rid ? {rid} : {})}];
   e.lastSeen = c.sid; e.updated = Date.now();
   if (!await save(`${P.ents(S.cid)}/${e.id}`, e)) return false;
   upsert('ents', e);
@@ -502,7 +555,12 @@ async function undoChange(id) {
   if (e) {
     const rest = (e.history || []).filter(h => h.cid !== c.id);
     if (c.made && !rest.length) { drop('ents', e.id); await del(`${P.ents(S.cid)}/${e.id}`); }
-    else { const back = {...clone(e), ...(c.before || {}), history: rest, updated: Date.now()}; upsert('ents', back); await save(`${P.ents(S.cid)}/${e.id}`, back); }
+    else {
+      const {known: k, pub: oldPub, secrets: oldSecrets, ...b} = c.before || {}, back = {...clone(e), ...b, history: rest, updated: Date.now()};
+      if (c.before) { const pub = {...(e.pub || {})}, was = typeof k === 'boolean' ? k : oldPub?.known; if (typeof was === 'boolean') pub.known = was; else delete pub.known; back.pub = pub; }
+      if (c.kind === 'reveal') back.secrets = secretsOf(e).map(x => x.id === c.secretId && x.revealed?.cid === c.id ? {...x, revealed: null} : x);
+      upsert('ents', back); await save(`${P.ents(S.cid)}/${e.id}`, back);
+    }
   }
   const undone = {...c, state: 'pending', before: null, made: null, appliedAt: null};
   upsert('changes', undone); render();
@@ -510,48 +568,312 @@ async function undoChange(id) {
 }
 const describe = c => {
   const v = c.value ? ` → ${c.value}` : '';
-  return c.kind === 'new' ? `New ${TYPE1[c.type] || 'entry'}` : c.kind === 'fact' ? 'New fact' : `${KIND_LABEL[c.kind] || c.kind}${v}`;
+  return c.kind === 'new' ? `New ${TYPE1[c.type] || 'entry'}` : c.kind === 'fact' ? 'New fact' : c.kind === 'reveal' ? 'Spoiler learned' : `${KIND_LABEL[c.kind] || c.kind}${v}`;
 };
+
+/* ======================================================================= what players know */
+// An entry is known to the players once the table has met it: player characters, anything a session's lore
+// change created or touched, or what the DM marks. Its player side is built only from what the table learned
+// (facts from sessions, secrets the DM revealed) plus a summary the DM wrote for players: never the DM's own
+// summary, notes, aliases or unrevealed secrets.
+const known = e => S.player || (e.pub && typeof e.pub.known === 'boolean' ? e.pub.known : e.type === 'pc' || !!(e.history || []).length || !!e.firstSeen);
+const secretsOf = e => Array.isArray(e?.secrets) ? e.secrets.filter(x => x && x.id) : [];
+const openSecrets = () => S.ents.flatMap(e => secretsOf(e).filter(x => x.text && !x.revealed).map(x => ({e, x})));
+const byTime = (a, b) => (+a.no || 0) - (+b.no || 0) || (+a.at || 0) - (+b.at || 0);
+function pubEntity(e) {
+  const facts = (e.history || []).filter(h => h && !h.hidden).map(h => ({sid: h.sid || null, no: h.no ?? null, at: +h.at || 0, kind: h.kind || 'fact', value: h.value ?? '', text: String(h.text || ''), quote: String(h.quote || '')})).sort(byTime).slice(-300);
+  const last = (...ks) => { for (let i = facts.length - 1; i >= 0; i--) if (ks.includes(facts[i].kind) && facts[i].value !== '' && facts[i].value != null) return String(facts[i].value); return null; };
+  const pc = e.type === 'pc'; // a player's own character is no secret to them
+  return {id: e.id, name: e.name || '', type: e.type || 'lore',
+    status: pc ? e.status || '' : last('status', 'quest') ?? (e.status === statuses(e.type)[0] ? e.status : ''),
+    attitude: pc ? '' : last('attitude') ?? '', level: pc ? +e.level || null : null, holder: last('holder') ?? '',
+    summary: String(e.pub?.summary || ''), history: facts, relations: facts.filter(f => f.kind === 'relation' && f.value).map(f => String(f.value)), firstSeen: e.firstSeen || null};
+}
+function pubSession(s, withLines) {
+  const r = s.recap, tr = withLines && +s.chunks > 0;
+  return {id: s.id, no: s.no ?? null, title: s.title || '', date: s.date || '', duration: +s.duration || 0,
+    speakers: (s.speakers || []).map(sp => ({key: sp.key, name: sp.name || null, playerId: sp.playerId || null, ignore: !!sp.ignore, talk: +sp.talk || 0, turns: +sp.turns || 0})),
+    ribbon: s.ribbon || null, status: r ? 'analyzed' : 'transcribed',
+    recap: r ? {title: r.title || '', short: r.short || '', text: r.text || '', highlights: r.highlights || [], awards: r.awards || [], threads: r.threads || []} : null,
+    chunks: tr ? +s.chunks : 0, lines: tr ? +s.lines || 0 : 0, tv: tr ? `${+s.linesV || 0}:${+s.chunks}` : ''};
+}
+const pubPlayer = p => ({id: p.id, name: p.name || '', role: p.role || 'player', character: p.character || '', blurb: p.blurb || '', color: +p.color || 0, created: +p.created || 0});
+// changes made from the entry editor first save what the DM typed there, so nothing they wrote is lost
+async function saveEntryForm(f, quiet) {
+  const fd = new FormData(f), str = k => String(fd.get(k) ?? '').trim(), id = f.dataset.id, e0 = ent(id);
+  if (!e0) return false;
+  const d = {...clone(e0), name: str('name') || e0.name, type: str('type'), status: str('status'), summary: str('summary'), notes: str('notes'),
+    aliases: str('aliases').split(',').map(x => x.trim()).filter(Boolean), updated: Date.now()};
+  if (fd.has('attitude')) d.attitude = str('attitude');
+  if (fd.has('level')) d.level = +str('level') || null;
+  if (fd.has('holder')) d.holder = str('holder');
+  if (!statuses(d.type).includes(d.status) && d.type !== e0.type) d.status = statuses(d.type)[0];
+  d.pub = {...(e0.pub || {}), known: fd.has('known'), summary: str('pubSummary')};
+  const xs = secretsOf(e0).map(x => fd.has('sec-' + x.id) ? {...x, text: str('sec-' + x.id)} : x).filter(x => x.text);
+  if (str('newSecret')) xs.push({id: 'k-' + uid(), text: str('newSecret'), revealed: null, created: Date.now()});
+  d.secrets = xs;
+  S.dirty = false; upsert('ents', d);
+  const ok = await save(`${P.ents(S.cid)}/${id}`, d);
+  if (ok && !quiet) toast('Saved.');
+  return ok;
+}
+const entryEdit = async (id, fn) => {
+  if (S.dirty && $('#entryForm')?.dataset.id === id) await saveEntryForm($('#entryForm'), true);
+  const e = clone(ent(id)); if (!e) return;
+  if (fn(e) === false) return;
+  e.updated = Date.now(); upsert('ents', e); render(true);
+  await save(`${P.ents(S.cid)}/${e.id}`, e);
+};
+const revealSecret = (eid, xid, sid) => entryEdit(eid, e => {
+  const x = secretsOf(e).find(y => y.id === xid), s = sid && sess(sid); if (!x || x.revealed) return false;
+  x.revealed = {sid: s?.id || null, no: s?.no ?? null, at: 0, by: 'hand'};
+  e.history = [...(e.history || []), {rid: x.id, sid: s?.id || null, no: s?.no ?? null, at: 0, kind: 'reveal', value: '', text: x.text, quote: ''}];
+  if (!known(e)) e.pub = {...(e.pub || {}), known: true};
+});
+const hideSecret = (eid, xid) => entryEdit(eid, e => {
+  const x = secretsOf(e).find(y => y.id === xid); if (!x) return false;
+  x.revealed = null; e.history = (e.history || []).filter(h => h.rid !== xid);
+});
+const toggleFact = (eid, key) => entryEdit(eid, e => {
+  const h = (e.history || []).find((h, i) => (h.cid || h.rid || 'i' + i) === key); if (!h) return false;
+  h.hidden = !h.hidden;
+});
+
+/* ======================================================================= the players' copy */
+// While sharing is on, the DM's open page copies what players may read to party/<cid>/... and keeps it current.
+// The database rules let any viewer read party/ and nothing under campaigns/, so neither a player's page nor the
+// Claude it asks can reach a secret: it is simply not there to read.
+const Sync = {cid: null, unsub: [], A: null, t: 0, busy: false, again: false, state: 'idle', err: '', done: 0, total: 0, ok: false};
+const shareOn = () => !S.player && !!S.camp?.share?.on;
+function watchParty() {
+  const want = shareOn() ? S.cid : null;
+  if (Sync.cid === want) return;
+  Sync.unsub.forEach(u => u()); Sync.unsub = []; Sync.cid = want; Sync.ok = false; Sync.A = null; Sync.state = 'idle';
+  if (!want) return;
+  const A = Sync.A = {camp: undefined, players: null, entities: null, sessions: null}, cid = want;
+  const fail = e => { if (Sync.cid !== cid) return; Sync.state = 'error'; Sync.err = e?.code || 'error'; paintShare(); };
+  Sync.unsub.push(D(`party/${cid}`).onSnapshot(sn => { if (sn.metadata?.fromCache || Sync.cid !== cid) return; A.camp = sn.exists ? sn.data() : null; queueSync(); }, fail));
+  for (const k of ['players', 'entities', 'sessions'])
+    Sync.unsub.push(C(`party/${cid}/${k}`).onSnapshot(sn => { if (sn.metadata?.fromCache || Sync.cid !== cid) return; A[k] = new Map(sn.docs.map(d => [d.id, d.data()])); queueSync(); }, fail));
+}
+const queueSync = () => { if (!Sync.cid) return; clearTimeout(Sync.t); Sync.t = setTimeout(runSync, 900); };
+function partyDocs() {
+  const c = S.camp, tr = c.share?.transcripts !== false;
+  return {camp: {id: S.cid, name: c.name || '', system: c.system || '', shared: true},
+    players: new Map(S.players.map(p => [p.id, pubPlayer(p)])),
+    entities: new Map(S.ents.filter(known).map(e => [e.id, pubEntity(e)])),
+    sessions: new Map(S.sessions.filter(s => s.shared).map(s => [s.id, pubSession(s, tr)]))};
+}
+const retry = async fn => { for (let i = 0; ; i++) { try { return await fn(); } catch (e) { if (i >= 3 || !['resource_exhausted', 'unavailable'].includes(e?.code)) throw e; await new Promise(r => setTimeout(r, 700 * 2 ** i + Math.random() * 400)); } } };
+async function copyLines(cid, sid, n) { // n = 0 removes the players' copy of a transcript
+  const dst = `party/${cid}/sessions/${sid}/chunks`, have = await C(dst).get(), keep = new Set();
+  if (n) { const src = await C(`campaigns/${cid}/sessions/${sid}/chunks`).get(); for (const d of src.docs) { await retry(() => D(`${dst}/${d.id}`).set(d.data())); keep.add(d.id); } }
+  for (const d of have.docs) if (!keep.has(d.id)) await retry(() => D(`${dst}/${d.id}`).delete());
+}
+async function runSync() {
+  const cid = Sync.cid, A = Sync.A;
+  if (!cid || cid !== S.cid || !shareOn() || !A || A.camp === undefined || !A.players || !A.entities || !A.sessions) return;
+  if (!S.fresh.players || !S.fresh.ents || !S.fresh.sessions) return; // never from a partial or cached view
+  if (Sync.busy) { Sync.again = true; return; }
+  Sync.busy = true;
+  const W = partyDocs(), ops = [], same = (a, b) => stable(a) === stable(b);
+  if (!A.camp || !same(A.camp, W.camp)) ops.push({path: `party/${cid}`, data: W.camp});
+  for (const k of ['players', 'entities']) {
+    for (const [id, d] of W[k]) if (!A[k].has(id) || !same(A[k].get(id), d)) ops.push({path: `party/${cid}/${k}/${id}`, data: d});
+    for (const id of A[k].keys()) if (!W[k].has(id)) ops.push({path: `party/${cid}/${k}/${id}`, del: true});
+  }
+  for (const [id, d] of W.sessions) { const a = A.sessions.get(id); if (!a || !same(a, d)) ops.push({path: `party/${cid}/sessions/${id}`, data: d, sid: id, lines: !a || a.tv !== d.tv}); }
+  for (const id of A.sessions.keys()) if (!W.sessions.has(id)) ops.push({path: `party/${cid}/sessions/${id}`, del: true, sid: id, lines: true});
+  Sync.total = ops.length; Sync.done = 0;
+  if (ops.length) { Sync.state = 'busy'; paintShare(); }
+  try {
+    for (const op of ops) {
+      if (Sync.cid !== cid) break;
+      if (op.lines) await copyLines(cid, op.sid, op.del ? 0 : op.data.chunks);
+      await retry(() => op.del ? D(op.path).delete() : D(op.path).set(op.data));
+      Sync.done++; if (Sync.done % 5 === 0) paintShare();
+    }
+    if (Sync.cid === cid) { Sync.state = 'idle'; Sync.ok = true; }
+  } catch (e) { Sync.state = 'error'; Sync.err = e?.code || 'error'; }
+  Sync.busy = false; paintShare();
+  if (Sync.again) { Sync.again = false; queueSync(); }
+}
+async function wipeParty(cid) { // the campaign's whole players' copy: the campaign first, so players stop seeing it at once
+  if (Sync.cid === cid) { Sync.unsub.forEach(u => u()); Sync.unsub = []; Sync.cid = null; Sync.A = null; }
+  await retry(() => D(`party/${cid}`).delete());
+  for (const k of ['sessions', 'entities', 'players']) {
+    const sn = await C(`party/${cid}/${k}`).get();
+    for (const d of sn.docs) { if (k === 'sessions') await copyLines(cid, d.id, 0); await retry(() => D(`party/${cid}/${k}/${d.id}`).delete()); }
+  }
+}
+const syncText = () => Sync.state === 'busy' ? `Updating your players' copy: ${Sync.done} of ${Sync.total}…` : Sync.state === 'error' ? `Could not update your players' copy (${Sync.err}). It tries again when something changes.` : Sync.ok ? 'Your players see the latest.' : 'Checking your players’ copy…';
+const paintShare = () => { const el = $('#syncState'); if (el) el.textContent = syncText(); };
+async function startSharing() {
+  const c = S.camp;
+  const ok = await modal(`<h2>Share “${esc(c.name)}” with your players?</h2>
+   <p>Players will read the sessions you choose to share, a codex of the people, places and things they have met (only what they learned at the table), and the roster. Hidden entries, your summaries and DM notes, spoilers, prep ideas and table insights stay with you.</p>
+   <p class="sm mu">Then use the Share menu at the top right to invite them.</p>
+   <div class="row end"><button class="btn" data-x>Cancel</button><button class="btn pri" data-ok>Turn on sharing</button></div>`, (m, close) => $('[data-ok]', m).onclick = () => close(true));
+  if (!ok) return false;
+  S.camp = {...S.camp, share: {on: true, transcripts: c.share?.transcripts !== false}}; upsert('camps', S.camp);
+  if (!await patch(P.camp(S.cid), {share: S.camp.share})) return false;
+  watchParty(); render(); toast('Sharing is on. Share sessions from their pages.');
+  return true;
+}
+async function stopSharing() {
+  if (!await confirmBox('Stop sharing with players?', `Players lose ${S.camp.name}: its recaps, codex and transcripts. Notes they wrote stay with them.`, 'Stop sharing', true)) return;
+  const cid = S.cid;
+  S.camp = {...S.camp, share: {...S.camp.share, on: false}}; upsert('camps', S.camp);
+  await patch(P.camp(cid), {share: S.camp.share});
+  toast('Removing the players’ copy…', 30000);
+  try { await wipeParty(cid); toast('Players can no longer see this campaign.'); } catch (e) { dbErr(e); }
+  render();
+}
+async function shareSession(sid, on) {
+  const s = sess(sid); if (!s) return;
+  if (on && !shareOn() && !await startSharing()) return;
+  if (!on && !await confirmBox('Stop sharing this session?', `Players lose session ${s.no}'s recap${+s.chunks ? ' and transcript' : ''}. Notes they wrote stay with them.`, 'Stop sharing')) return;
+  upsert('sessions', {...s, shared: on}); render();
+  if (await patch(`${P.sessions(S.cid)}/${sid}`, {shared: on})) toast(!on ? 'Players can no longer see this session.' : s.recap ? 'Shared: your players can read this session.' : 'Shared. Players see the recap as soon as you write it.');
+}
+
+/* ======================================================================= my notes (players) */
+// Private to the person writing them. In the database (data/users/<id>/...) when this viewer may write there,
+// which needs Editor access; otherwise in this browser, with download and import to move them.
+const N = {list: [], mode: 'mem', cid: null, unsub: null, ready: false, me: null, local: 0};
+const nPath = cid => `data/users/${S.uid}/${cid}`; // a document holding who this viewer plays; notes below it
+const readLocal = cid => { try { const v = JSON.parse(lget('scribe.notes.' + cid) || '[]'); return Array.isArray(v) ? v.filter(n => n && n.id) : []; } catch { return []; } };
+const byUpd = (a, b) => (b.updated || 0) - (a.updated || 0);
+function useLocal(cid) { N.unsub?.(); N.unsub = null; N.mode = LS ? 'local' : 'mem'; if (LS) { N.list = readLocal(cid).sort(byUpd); N.me = lget('scribe.me.' + cid) || N.me || null; } N.ready = true; }
+function openNotes(cid) {
+  N.unsub?.(); N.unsub = null; N.cid = cid; N.list = []; N.ready = false; N.me = null; N.local = 0;
+  if (!S.uid || !S.canEdit || S.mem) return useLocal(cid);
+  N.mode = 'db';
+  N.unsub = C(`${nPath(cid)}/notes`).onSnapshot(sn => { if (N.cid !== cid || N.mode !== 'db') return; N.list = sn.docs.map(d => ({...d.data(), id: d.id})).sort(byUpd); if (!sn.metadata?.fromCache) N.ready = true; render(); },
+    () => { if (N.cid === cid) { useLocal(cid); render(); } });
+  D(nPath(cid)).get().then(sn => { if (N.cid === cid && sn.exists) { N.me = sn.data().me || null; render(); } }).catch(() => {});
+  N.local = LS ? readLocal(cid).length : 0;
+}
+async function putNote(n) {
+  const now = Date.now(), doc = {id: n.id || 'n-' + uid(), title: String(n.title || '').trim().slice(0, 200), body: String(n.body || '').slice(0, 60000), sid: n.sid || null,
+    eids: [...new Set((n.eids || []).filter(Boolean))].slice(0, 40), created: n.created || now, updated: now};
+  if (N.mode === 'db') {
+    try { await D(`${nPath(N.cid)}/notes/${doc.id}`).set(doc); return doc; }
+    catch (e) { if (e?.code !== 'invalid_argument') { dbErr(e); return null; } useLocal(N.cid); toast('Your notes are kept in this browser: your access to this page does not let you save them to your account.', 7000); }
+  }
+  N.list = [doc, ...N.list.filter(x => x.id !== doc.id)];
+  if (N.mode === 'local') lset('scribe.notes.' + N.cid, JSON.stringify(N.list));
+  render(); return doc;
+}
+async function dropNote(id) {
+  if (N.mode === 'db') { try { await D(`${nPath(N.cid)}/notes/${id}`).delete(); } catch (e) { dbErr(e); } return; }
+  N.list = N.list.filter(x => x.id !== id); if (N.mode === 'local') lset('scribe.notes.' + N.cid, JSON.stringify(N.list)); render();
+}
+async function setMe(pid) {
+  N.me = pid || null;
+  if (N.mode === 'db') { try { await D(nPath(N.cid)).set({me: N.me, updated: Date.now()}); } catch (e) { if (e?.code === 'invalid_argument') useLocal(N.cid); else dbErr(e); } }
+  if (N.mode !== 'db') lset('scribe.me.' + N.cid, N.me || '');
+  N.me = pid || null; render();
+}
+async function moveLocalNotes() {
+  let n = 0;
+  for (const x of readLocal(N.cid)) { if (N.mode !== 'db') break; if (await putNote(x)) n++; }
+  if (N.mode === 'db') { lset('scribe.notes.' + N.cid, '[]'); N.local = 0; toast(`Moved ${n} note${n === 1 ? '' : 's'} to your account.`); render(); }
+}
+const noteTitle = n => n.title || String(n.body || '').trim().split('\n')[0].slice(0, 80) || 'Untitled note';
+const nameForms = e => { const n = norm(e.name), c = core(e.name), f = c.split(' ')[0]; return [...new Set([n, c, ['npc', 'pc', 'creature'].includes(e.type) && f.length > 4 ? f : ''].filter(x => x && x.length > 2))]; };
+const mentions = (n, e) => { const t = ` ${norm(`${n.title} ${n.body}`)} `; return nameForms(e).some(x => t.includes(` ${x} `)); };
+const notesAbout = e => N.list.filter(n => (n.eids || []).includes(e.id) || mentions(n, e));
+// names of codex entries inside free text become links (recaps, notes): only names on this page, so only what this viewer may read
+const TITLES_I = new RegExp(TITLES.source, 'i');
+const given = n => { let x = String(n || '').trim(), p; do { p = x; x = x.replace(TITLES_I, ''); } while (x !== p); return x.split(/\s+/)[0] || ''; };
+let LK = {key: null, rx: null, map: null};
+function linker() {
+  const key = S.ents.map(e => e.id + '\u0001' + e.name).join('\u0002');
+  if (LK.key === key) return LK;
+  const map = new Map(), forms = [];
+  for (const e of S.ents) for (const f of [String(e.name || '').trim(), ...(['npc', 'pc', 'creature'].includes(e.type) ? [given(e.name)] : [])]) {
+    const k = f.toLowerCase(); if (f.length < 3 || (f !== String(e.name).trim() && f.length < 5) || map.has(k)) continue; map.set(k, e.id); forms.push(f);
+  }
+  forms.sort((a, b) => b.length - a.length);
+  const rx = forms.length ? new RegExp(`(?<![\\p{L}\\p{N}])(${forms.slice(0, 600).map(f => f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\p{L}\\p{N}])`, 'giu') : null;
+  return LK = {key, rx, map};
+}
+function linkify(raw) {
+  raw = String(raw ?? ''); const L = linker(); if (!L.rx) return esc(raw);
+  let out = '', last = 0;
+  for (const m of raw.matchAll(L.rx)) { const id = L.map.get(m[0].toLowerCase()); if (!id) continue; out += esc(raw.slice(last, m.index)) + `<a class="lk" href="#entry-${esc(id)}">${esc(m[0])}</a>`; last = m.index + m[0].length; }
+  return out + esc(raw.slice(last));
+}
 
 /* ======================================================================= boot */
 async function boot() {
   const hasClaude = !!(window.claude && typeof window.claude.use === 'function');
-  let db = null;
+  let db = null, user = null;
   if (hasClaude) {
     const slowT = setTimeout(() => { S.slow = true; render(); }, 10000);
-    db = await window.claude.use('db').catch(() => null);
+    [db, user] = await Promise.all([window.claude.use('db').catch(() => null), window.claude.use('user').catch(() => null)]);
     clearTimeout(slowT); S.slow = false;
     window.claude.use('sample').then(s => { S.sample = s; s?.limits?.().then(l => { S.tools = !!l?.tools; }).catch(() => {}); render(); }).catch(() => {});
     window.claude.use('downloads').then(d => { S.dl = d; }).catch(() => {});
   }
   if (!db) { db = MemDB(); S.mem = true; $('#previewNote').hidden = false; }
   S.db = db;
-  const slowT = setTimeout(() => { if (!S.campsReady) { S.slow = true; render(); } }, 10000);
-  C('campaigns').onSnapshot(snap => {
-    S.camps = snap.docs.map(d => ({id: d.id, ...d.data()})).sort((a, b) => (a.created || 0) - (b.created || 0));
-    if (!snap.metadata?.fromCache || S.camps.length) { S.campsReady = true; clearTimeout(slowT); }
-    const want = S.cid && S.camps.find(c => c.id === S.cid) ? S.cid : (S.camps.find(c => c.id === lget('scribe.cid')) || S.camps[0])?.id;
+  if (S.mem) S.owner = true;
+  else if (user) { // the page's owner is the DM; everyone else it is shared with is a player
+    const q = f => Promise.resolve().then(f).catch(() => null);
+    const [own, ed, id] = await Promise.all([q(() => user.isOwner()), q(() => user.canEdit()), q(() => user.id())]);
+    S.owner = own === true ? true : own === false ? false : null;
+    S.canEdit = ed === true || S.owner === true; S.uid = typeof id === 'string' && id ? id : null;
+  }
+  S.player = S.owner === false;
+  watchCamps(); route();
+}
+function watchCamps() {
+  S.campsUnsub?.(); S.campsReady = false; S.camps = [];
+  const mode = S.player, slowT = setTimeout(() => { if (!S.campsReady && S.player === mode) { S.slow = true; render(); } }, 10000);
+  S.campsUnsub = C(mode ? 'party' : 'campaigns').onSnapshot(snap => {
+    if (S.player !== mode) return;
+    S.camps = snap.docs.map(d => ({...d.data(), id: d.id})).sort((a, b) => (a.created || 0) - (b.created || 0));
+    if (!snap.metadata?.fromCache || S.camps.length) { S.campsReady = true; S.slow = false; clearTimeout(slowT); }
+    // when the platform does not say who owns the page, a viewer who cannot read the DM's records is a player
+    if (!mode && S.owner === null && !S.camps.length && !snap.metadata?.fromCache && !S.probed) {
+      S.probed = true;
+      C('party').get().then(p => { if (p.docs.length && S.owner === null && !S.player && !S.camps.length) setMode(true); }).catch(() => {});
+    }
+    const has = id => id && S.camps.some(c => c.id === id);
+    const want = has(S.cid) ? S.cid : has(S.wantCid) ? S.wantCid : (S.camps.find(c => c.id === lget(mode ? 'scribe.pcid' : 'scribe.cid')) || S.camps[0])?.id;
     if (want && want !== S.cid && !S.creating) openCamp(want);
-    else { S.camp = S.camps.find(c => c.id === S.cid) || null; render(); }
+    else { S.camp = S.camps.find(c => c.id === S.cid) || null; watchParty(); queueSync(); render(); }
   }, e => { clearTimeout(slowT); toast(`Could not reach the campaign database (${e.code}).`, 8000); S.campsReady = true; render(); });
-  route();
+}
+// player = the party's view: a player's page, or the DM previewing it (preview)
+function setMode(player, preview = false, hash = 'chronicle') {
+  S.unsub.forEach(u => u()); S.unsub = []; S.chunks.clear(); N.unsub?.(); N.unsub = null;
+  S.wantCid = S.cid || S.wantCid; S.cid = null; S.camp = null; S.ask = []; S.askBusy = null; S.dirty = false;
+  S.players = []; S.ents = []; S.sessions = []; S.changes = [];
+  S.player = player; S.preview = player && preview;
+  watchParty(); watchCamps();
+  if (location.hash.slice(1) !== hash) location.hash = hash; else route();
 }
 function openCamp(cid) {
   S.unsub.forEach(u => u()); S.unsub = []; S.chunks.clear();
-  S.cid = cid; S.camp = S.camps.find(c => c.id === cid) || null; lset('scribe.cid', cid);
-  S.players = []; S.ents = []; S.sessions = []; S.changes = []; Object.keys(S.ready).forEach(k => S.ready[k] = false);
+  S.cid = cid; S.camp = S.camps.find(c => c.id === cid) || null; if (!S.preview) lset(S.player ? 'scribe.pcid' : 'scribe.cid', cid);
+  S.players = []; S.ents = []; S.sessions = []; S.changes = []; Object.keys(S.ready).forEach(k => { S.ready[k] = false; S.fresh[k] = false; });
   const label = {players: 'players', ents: 'the codex', sessions: 'sessions', changes: 'lore changes'};
   const sub = (key, path, sort) => S.unsub.push(C(path).onSnapshot(snap => {
     if (S.cid !== cid) return;
     S[key] = snap.docs.map(d => ({id: d.id, ...d.data()})).sort(sort);
     if (!snap.metadata?.fromCache || snap.docs.length) S.ready[key] = true;
-    render();
+    if (!snap.metadata?.fromCache) S.fresh[key] = true;
+    queueSync(); render();
   }, e => { S.ready[key] = true; toast(`Could not load ${label[key]} (${e.code}).`); render(); }));
   sub('players', P.players(cid), (a, b) => (b.role === 'dm') - (a.role === 'dm') || (a.created || 0) - (b.created || 0));
   sub('ents', P.ents(cid), (a, b) => String(a.name || '').localeCompare(String(b.name || '')));
   sub('sessions', P.sessions(cid), (a, b) => (+b.no || 0) - (+a.no || 0) || (b.created || 0) - (a.created || 0));
-  sub('changes', P.changes(cid), (a, b) => (+b.no || 0) - (+a.no || 0) || (+a.at || 0) - (+b.at || 0));
-  render();
+  if (S.player) { S.ready.changes = S.fresh.changes = true; openNotes(cid); }
+  else sub('changes', P.changes(cid), (a, b) => (+b.no || 0) - (+a.no || 0) || (+a.at || 0) - (+b.at || 0));
+  watchParty(); render();
 }
 
 /* ======================================================================= routing + render */
@@ -560,7 +882,7 @@ function route() {
   S.dirty = false;
   if (h.startsWith('session-')) { if (S.view !== 'session' || S.arg !== h.slice(8)) { S.stab = 'recap'; S.tf = {q: '', spk: ''}; } S.view = 'session'; S.arg = h.slice(8); }
   else if (h.startsWith('entry-')) { S.view = 'codex'; S.arg = h.slice(6); }
-  else { S.view = ['codex', 'changes', 'ask', 'table'].includes(h) ? h : 'chronicle'; S.arg = null; }
+  else { S.view = (S.player ? ['codex', 'ask', 'notes'] : ['codex', 'changes', 'ask', 'table']).includes(h) ? h : 'chronicle'; S.arg = null; }
   render(); scrollTo(0, 0);
 }
 addEventListener('hashchange', route);
@@ -576,16 +898,19 @@ function render(force) {
   const camp = $('#camp'), nav = $('#nav');
   camp.hidden = !S.camps.length; nav.hidden = !S.camp;
   if (S.camps.length) {
-    camp.innerHTML = (S.camp ? '' : '<option value="" selected>New campaign</option>') + S.camps.map(c => `<option value="${esc(c.id)}"${c.id === S.cid ? ' selected' : ''}>${esc(c.name)}</option>`).join('') + '<option value="+">New campaign…</option>';
+    camp.innerHTML = (S.camp ? '' : `<option value="" selected>${S.player ? 'Choose a campaign' : 'New campaign'}</option>`) + S.camps.map(c => `<option value="${esc(c.id)}"${c.id === S.cid ? ' selected' : ''}>${esc(c.name)}</option>`).join('') + (S.player ? '' : '<option value="+">New campaign…</option>');
   }
   if (S.camp) {
-    $$('a', nav).forEach(x => x.classList.toggle('on', x.dataset.v === S.view));
-    const n = pending().length, b = $('#pend'); b.hidden = !n; b.textContent = n;
+    const allow = S.player ? ['chronicle', 'codex', 'ask', 'notes'] : ['chronicle', 'codex', 'changes', 'ask', 'table'];
+    $$('a', nav).forEach(x => { x.hidden = !allow.includes(x.dataset.v); x.classList.toggle('on', x.dataset.v === S.view); });
+    const n = S.player ? 0 : pending().length, b = $('#pend'); b.hidden = !n; b.textContent = n;
   }
+  $('#asPlayer').hidden = !S.preview;
   const v = $('#view');
-  if (!S.db || !S.campsReady) v.innerHTML = `<div class="wrap"><div class="hero"><div><h1>Opening the chronicle…</h1><p class="mu">${S.slow ? 'Still connecting to your campaign database. Your campaigns appear here as soon as it answers.' : 'Loading your campaigns.'}</p></div></div></div>`;
-  else if (!S.camp) v.innerHTML = viewWelcome();
-  else v.innerHTML = `<div class="wrap">${({chronicle: viewChronicle, session: viewSession, codex: viewCodex, changes: viewChanges, ask: viewAsk, table: viewTable}[S.view] || viewChronicle)()}</div>`;
+  if (!S.db || !S.campsReady) v.innerHTML = `<div class="wrap"><div class="hero"><div><h1>Opening the chronicle…</h1><p class="mu">${S.slow ? 'Still connecting to the campaign database. Campaigns appear here as soon as it answers.' : 'Loading campaigns.'}</p></div></div></div>`;
+  else if (!S.camp) v.innerHTML = S.player ? viewNothing() : viewWelcome();
+  else v.innerHTML = `<div class="wrap">${((S.player ? {chronicle: viewChronicle, session: viewSession, codex: viewCodex, ask: viewAsk, notes: viewNotes}
+    : {chronicle: viewChronicle, session: viewSession, codex: viewCodex, changes: viewChanges, ask: viewAsk, table: viewTable})[S.view] || viewChronicle)()}</div>`;
   if (keep) {
     const el = keep.id ? document.getElementById(keep.id) : keep.form && keep.name ? $(`#${keep.form} [name="${keep.name}"]`) : null;
     if (el && !el.disabled) { el.focus({preventScroll: true}); try { if (keep.s != null) el.setSelectionRange(keep.s, keep.e); } catch {} }
@@ -611,10 +936,26 @@ function viewWelcome() {
    <button type="button" class="btn small ghost" id="addP" style="margin-top:8px">Add another player</button></div>
    <div class="row end"><button class="btn pri">Create campaign</button></div></form></div>`;
 }
+function viewNothing() {
+  return `<div class="wrap"><div class="hero"><div><p class="kicker">The party's chronicle</p><h1>Nothing shared with you yet</h1><p>When your DM shares a campaign on this page, you will find the session recaps here, a codex of everyone and everything your party has met, a Claude that answers from what the party knows, and room for your own private notes.</p></div></div></div>`;
+}
 const prow = () => `<div class="grid2"><input name="pn" placeholder="Player name" aria-label="Player name"><input name="pc" placeholder="Character name" aria-label="Character name"></div>`;
 
 function viewChronicle() {
   const ss = S.sessions, hrs = ss.reduce((a, s) => a + (s.duration || 0), 0), pend = pending();
+  if (S.player) {
+    const head = `<div class="hero"><div><p class="kicker">The party's chronicle</p><h1>${esc(S.camp.name)}</h1><p class="mu">${ss.length} session${ss.length === 1 ? '' : 's'} · ${S.ents.length} codex entr${S.ents.length === 1 ? 'y' : 'ies'} · ${N.list.length} note${N.list.length === 1 ? '' : 's'} of yours</p></div>
+     <div class="row"><a class="btn" href="#notes">My notes</a>${S.sample ? '<a class="btn pri" href="#ask">Ask about the story</a>' : ''}</div></div>`;
+    if (!S.ready.sessions) return head + `<p class="mu">Loading sessions…</p>`;
+    if (!ss.length) return head + `<div class="empty"><h2>No sessions shared yet</h2><p>Your DM shares each session's recap here after the game. The codex and your notes are ready now.</p></div>`;
+    return head + `<div class="chapters">${ss.map(s => {
+      const m = spkMap(s), mine = N.list.filter(n => n.sid === s.id).length;
+      return `<a class="chapter" href="#session-${esc(s.id)}"><div class="no">${esc(s.no ?? '–')}<small>${esc(niceDate(s.date))}<br>${esc(dur(s.duration))}</small></div>
+       <div><h3>${esc(s.title || 'Untitled session')}</h3></div>
+       <div class="row">${mine ? `<span class="tag">${mine} note${mine === 1 ? '' : 's'} of yours</span>` : ''}<span class="tiny mu">${Object.values(m).filter(x => !x.ignore).map(x => esc(x.name)).join(', ')}</span></div>
+       <div>${ribbonSvg(s)}${s.recap?.short ? `<p class="sm" style="margin:8px 0 0">${esc(s.recap.short)}</p>` : ''}</div></a>`;
+    }).join('')}</div>`;
+  }
   const head = `<div class="hero"><div><h1>${esc(S.camp.name)}</h1><p class="mu">${ss.length} session${ss.length === 1 ? '' : 's'} · ${dur(hrs)} recorded · ${S.ents.length} codex entr${S.ents.length === 1 ? 'y' : 'ies'}</p></div>
    <div class="row"><a class="btn" href="#table">How to transcribe for free</a><button class="btn pri" data-a="import">Add a session</button></div></div>`;
   const note = pend.length ? `<div class="notice"><span><b>${pend.length} lore change${pend.length === 1 ? '' : 's'}</b> waiting for your nod${pend.some(c => c.callout) ? `, including ${pend.filter(c => c.callout).length} DM callout${pend.filter(c => c.callout).length === 1 ? '' : 's'}` : ''}.</span><a class="btn seal" href="#changes">Review changes</a></div>` : '';
@@ -625,7 +966,7 @@ function viewChronicle() {
     const st = s.status === 'analyzed' ? `<span class="tag completed">Recap written</span>` : (s.speakers || []).some(sp => !sp.playerId && !sp.ignore) ? `<span class="tag">Needs speaker names</span>` : `<span class="tag">Ready for the recap</span>`;
     return `<a class="chapter" href="#session-${esc(s.id)}"><div class="no">${esc(s.no ?? '–')}<small>${esc(niceDate(s.date))}<br>${esc(dur(s.duration))}</small></div>
      <div><h3>${esc(s.title || 'Untitled session')}</h3></div>
-     <div class="row">${st}${pc ? `<span class="tag hostile">${pc} change${pc === 1 ? '' : 's'} to review</span>` : ''}<span class="tiny mu">${Object.values(m).filter(x => !x.ignore).map(x => esc(x.name)).join(', ')}</span></div>
+     <div class="row">${st}${pc ? `<span class="tag hostile">${pc} change${pc === 1 ? '' : 's'} to review</span>` : ''}${s.shared && shareOn() ? '<span class="tag">Shared with players</span>' : ''}<span class="tiny mu">${Object.values(m).filter(x => !x.ignore).map(x => esc(x.name)).join(', ')}</span></div>
      <div>${ribbonSvg(s)}${s.recap?.short ? `<p class="sm" style="margin:8px 0 0">${esc(s.recap.short)}</p>` : ''}</div></a>`;
   }).join('')}</div>`;
 }
@@ -634,6 +975,15 @@ function viewSession() {
   const s = sess(S.arg);
   if (!s) return S.ready.sessions ? `<div class="empty" style="margin-top:30px"><h2>That session isn't here</h2><a class="btn" href="#chronicle">Back to the chronicle</a></div>` : `<p class="mu" style="margin-top:30px">Loading…</p>`;
   const m = spkMap(s), pc = S.changes.filter(c => c.sid === s.id);
+  if (S.player) {
+    const hasT = +s.chunks > 0; if (!hasT) S.stab = 'recap'; else if (!['recap', 'transcript'].includes(S.stab)) S.stab = 'recap';
+    return `<div class="shead"><div class="tiny mu"><a href="#chronicle">Chronicle</a> · Session ${esc(s.no ?? '?')} · ${esc(niceDate(s.date))} · ${esc(dur(s.duration))}</div>
+     <h1 style="margin-top:6px">${esc(s.title || 'Untitled session')}</h1>
+     <div style="margin-top:12px">${ribbonSvg(s, true, hasT)}<div class="legend">${Object.values(m).filter(x => !x.ignore).map(x => `<span><i class="dot" style="background:${pig(x.color)}"></i>${esc(x.label)}</span>`).join('')}</div></div>
+     <div class="row" style="margin-top:14px">${s.recap?.text ? `<button class="btn" data-a="copyRecap">Copy the recap</button>` : ''}${S.sample && s.recap?.text ? `<button class="btn" data-a="journal">Write my journal entry</button>` : ''}<a class="btn ghost" href="#notes">My notes</a></div>
+     <div class="stabs">${hasT ? [['recap', 'Recap'], ['transcript', 'Transcript']].map(([k, l]) => `<button data-stab="${k}" class="${S.stab === k ? 'on' : ''}">${l}</button>`).join('') : ''}</div></div>
+     <div class="pane">${S.stab === 'transcript' ? paneTranscript(s, m) : paneRecap(s, m)}</div>`;
+  }
   const tabs = [['recap', 'Recap'], ['transcript', 'Transcript'], ['changes', `Lore changes${pc.filter(c => c.state === 'pending').length ? ` (${pc.filter(c => c.state === 'pending').length})` : ''}`], ['insights', 'Insights']];
   const job = S.job && S.job.sid === s.id;
   return `<div class="shead"><div class="tiny mu"><a href="#chronicle">Chronicle</a> · Session ${esc(s.no ?? '?')} · ${esc(niceDate(s.date))} · ${esc(dur(s.duration))}</div>
@@ -642,21 +992,37 @@ function viewSession() {
    <div class="row" style="margin-top:14px"><button class="btn" data-a="who">Who's who</button>
    <button class="btn pri" data-a="analyze" ${job || S.job ? 'disabled' : ''}>${s.status === 'analyzed' ? 'Rewrite with Claude' : 'Write the recap with Claude'}</button>
    ${s.recap?.text ? `<button class="btn" data-a="copyRecap">Copy recap for players</button>` : ''}
+   ${s.shared && shareOn() ? `<button class="btn" data-a="unshareSess" title="Your players can read this session. Click to stop sharing it.">Shared with players ✓</button><button class="btn ghost" data-a="previewSess">See it as a player</button>` : `<button class="btn" data-a="shareSess">Share with players</button>`}
    <button class="btn ghost dg" data-a="delSession">Delete session</button></div>
    ${job ? `<div class="card" style="margin-top:14px"><div class="row" style="justify-content:space-between"><h3>Claude is reading the session</h3><button class="btn small" data-a="stop">Stop</button></div><div id="job" style="margin-top:10px"></div></div>` : ''}
    ${!S.sample && !S.mem ? `<p class="tiny mu">Claude features light up once this page is opened inside Claude.</p>` : ''}
    <div class="stabs">${tabs.map(([k, l]) => `<button data-stab="${k}" class="${S.stab === k ? 'on' : ''}">${esc(l)}</button>`).join('')}</div></div>
    <div class="pane">${({recap: paneRecap, transcript: paneTranscript, changes: paneChanges, insights: paneInsights}[S.stab] || paneRecap)(s, m)}</div>`;
 }
-const atBtn = t => `<button class="at" data-jump="${+secs(t)}">${hms(secs(t))}</button>`;
+const atBtn = (t, live = true) => live ? `<button class="at" data-jump="${+secs(t)}">${hms(secs(t))}</button>` : `<span class="at" style="cursor:default">${hms(secs(t))}</span>`;
+const noteWhere = () => ({db: 'Private to you, saved to your account.', local: 'Private to you, kept in this browser.', mem: 'Private to you. This browser can’t keep it after you leave: download your notes from My notes.'}[N.mode]);
+const quickNote = (attr, ph) => `<form class="quick" id="quickNote" ${attr}><textarea name="body" placeholder="${esc(ph)}" aria-label="New note"></textarea><div class="row end"><button class="btn small pri">Save note</button></div></form><p class="tiny mu" style="margin:0">${noteWhere()}</p>`;
 function paneRecap(s) {
-  const r = s.recap;
+  const r = s.recap, live = !S.player || +s.chunks > 0;
+  if (S.player) {
+    const mine = N.list.filter(n => n.sid === s.id);
+    const notes = `<div class="card" style="display:grid;gap:10px"><h3>Your notes</h3>${mine.map(n => noteCard(n)).join('')}${quickNote(`data-sid="${esc(s.id)}"`, 'Something to remember from this session')}</div>`;
+    if (!r) return `<div class="two"><div class="empty"><h2>The recap isn't written yet</h2><p>Your DM shares it here once it is.</p></div><aside class="rail">${notes}</aside></div>`;
+    return `<div class="two"><div class="prose">
+     ${r.short ? `<blockquote style="border-left-color:var(--lapis);margin-bottom:18px"><b>Previously…</b> ${linkify(r.short)}</blockquote>` : ''}
+     ${String(r.text || '').split(/\n\s*\n/).filter(Boolean).map(p => `<p>${linkify(p)}</p>`).join('')}
+     ${r.highlights?.length ? `<h2 style="margin:26px 0 12px">Highlights</h2><div class="list">${r.highlights.map(h => `<blockquote>“${esc(h.text)}”<footer>${esc(h.speaker)} · ${atBtn(h.at, live)}${h.why ? ` · ${esc(h.why)}` : ''}</footer></blockquote>`).join('')}</div>` : ''}
+    </div><aside class="rail">
+     ${r.awards?.length ? `<div class="card"><h3>Awards</h3><div class="list" style="margin-top:10px">${r.awards.map(a => `<div><b style="font-family:var(--title);font-size:18px">${esc(a.award)}</b><div class="sm">${esc(a.to)}</div><div class="tiny mu">${esc(a.why)}</div></div>`).join('')}</div></div>` : ''}
+     ${r.threads?.length ? `<div class="card"><h3>Open threads</h3><ul class="sm" style="padding-left:18px;margin:8px 0 0">${r.threads.map(t => `<li>${linkify(t)}</li>`).join('')}</ul></div>` : ''}
+     ${notes}</aside></div>`;
+  }
   if (!r) return `<div class="empty"><h2>No recap yet</h2><p>Claude reads the whole transcript in parts, then writes a player-facing recap, DM beats with timestamps, the best quotes, an award for each player, open threads, and the lore changes it heard, for you to approve.</p>
    <p class="tiny">Runs on your own Claude plan. A four-hour session takes a few minutes.</p><button class="btn pri" data-a="analyze" ${S.job ? 'disabled' : ''}>Write the recap with Claude</button></div>`;
   const fixes = (s.nameFixes || []).length ? `<div class="card"><h3>Misheard names</h3><p class="tiny mu">Speech-to-text guessed these spellings. Fix them across the transcript in one go.</p>${s.nameFixes.map((f, i) => `<div class="row" style="justify-content:space-between;margin-top:6px"><span><s class="mu">${esc(f.heard)}</s> → <b>${esc(f.means)}</b></span><button class="btn small" data-fix="${i}">Fix</button></div>`).join('')}</div>` : '';
   return `<div class="two"><div class="prose">
-   ${r.short ? `<blockquote style="border-left-color:var(--lapis);margin-bottom:18px"><b>Previously…</b> ${esc(r.short)}</blockquote>` : ''}
-   ${String(r.text || '').split(/\n\s*\n/).filter(Boolean).map(p => `<p>${esc(p)}</p>`).join('')}
+   ${r.short ? `<blockquote style="border-left-color:var(--lapis);margin-bottom:18px"><b>Previously…</b> ${linkify(r.short)}</blockquote>` : ''}
+   ${String(r.text || '').split(/\n\s*\n/).filter(Boolean).map(p => `<p>${linkify(p)}</p>`).join('')}
    ${r.beats?.length ? `<h2 style="margin:26px 0 12px">What happened</h2><ul class="beats">${r.beats.map(b => `<li>${atBtn(b.at)}<span>${esc(b.text)}</span></li>`).join('')}</ul>` : ''}
    ${r.highlights?.length ? `<h2 style="margin:26px 0 12px">Highlights</h2><div class="list">${r.highlights.map(h => `<blockquote>“${esc(h.text)}”<footer>${esc(h.speaker)} · ${atBtn(h.at)}${h.why ? ` · ${esc(h.why)}` : ''}</footer></blockquote>`).join('')}</div>` : ''}
   </div><aside class="rail">
@@ -669,7 +1035,7 @@ function paneTranscript(s, m) {
   return `<div class="tools"><input type="search" id="tq" data-live placeholder="Search the transcript" value="${esc(S.tf.q)}" aria-label="Search the transcript">
    <span class="chip${!S.tf.spk ? ' on' : ''}" data-spk="">Everyone</span>${Object.values(m).filter(x => !x.ignore).map(x => `<span class="chip${S.tf.spk === x.key ? ' on' : ''}" data-spk="${esc(x.key)}"><i class="dot" style="background:${pig(x.color)}"></i>${esc(x.name)}</span>`).join('')}
    <span class="chip${S.tf.spk === '!callouts' ? ' on' : ''}" data-spk="!callouts">${SEAL} Callouts</span>
-   <button class="btn small" data-a="replace">Find &amp; replace</button></div>
+   ${S.player ? '' : '<button class="btn small" data-a="replace">Find &amp; replace</button>'}</div>
    <p class="tiny mu" id="tcount"></p><div class="lines" id="lines"><p class="mu">Loading transcript…</p></div>`;
 }
 async function fillTranscript() {
@@ -685,7 +1051,8 @@ async function fillTranscript() {
     if (q && !norm(l.t).includes(q) && !norm(sp.name).includes(q)) return '';
     shown++;
     const at = +l.s || 0;
-    return `<div class="ln${rx ? ' hit' : ''}" id="L${i}" data-s="${at}"><button class="at" data-jump="${at}">${hms(at)}</button><button class="who" data-line="${i}" style="color:${pig(sp.color)}" title="Change who said this">${esc(sp.label)}</button><div class="t">${co ? SEAL : ''}${hi(String(l.t ?? ''), rx)}</div></div>`;
+    const who = S.player ? `<span class="who" style="color:${pig(sp.color)};cursor:default">${esc(sp.label)}</span>` : `<button class="who" data-line="${i}" style="color:${pig(sp.color)}" title="Change who said this">${esc(sp.label)}</button>`;
+    return `<div class="ln${rx ? ' hit' : ''}" id="L${i}" data-s="${at}"><button class="at" data-jump="${at}">${hms(at)}</button>${who}<div class="t">${co ? SEAL : ''}${hi(String(l.t ?? ''), rx)}</div></div>`;
   }).join('');
   box.innerHTML = html || `<p class="mu">Nothing matches.</p>`;
   const c = $('#tcount'); if (c) c.textContent = `${shown.toLocaleString()} of ${lines.length.toLocaleString()} lines`;
@@ -701,7 +1068,7 @@ function jumpTo(t) {
 function changeCard(c, withSession) {
   const e = c.entityId && ent(c.entityId), applied = c.state === 'applied', gone = c.state === 'rejected';
   return `<div class="chg${c.callout ? ' callout' : ''}${applied || gone ? ' done' : ''}">
-   <div><div class="row" style="gap:8px"><h4>${e ? `<a href="#entry-${esc(e.id)}">${esc(c.entity)}</a>` : esc(c.entity)}</h4><span class="tag">${esc(TYPE1[c.type] || c.type)}</span>${c.callout ? `<span class="tag hostile">${SEAL}DM callout</span>` : ''}${!e && c.kind !== 'new' && !applied ? '<span class="tag">creates an entry</span>' : ''}</div>
+   <div><div class="row" style="gap:8px"><h4>${e ? `<a href="#entry-${esc(e.id)}">${esc(c.entity)}</a>` : esc(c.entity)}</h4><span class="tag">${esc(TYPE1[c.type] || c.type)}</span>${c.callout ? `<span class="tag hostile">${SEAL}DM callout</span>` : ''}${!e && c.kind !== 'new' && !applied ? '<span class="tag">creates an entry</span>' : ''}${e && !applied && !known(e) ? `<span class="tag">${EYE_OFF} players will see this entry</span>` : ''}${e && !applied && norm(e.name) !== norm(c.entity) ? `<span class="tag">goes to ${esc(e.name)}</span>` : ''}</div>
    <div style="margin-top:4px"><b>${esc(describe(c))}</b>${c.text ? ` · ${esc(c.text)}` : ''}</div>
    ${c.quote ? `<p class="q">“${esc(c.quote)}”${c.speaker ? ` · ${esc(c.speaker)}` : ''}</p>` : ''}
    <div class="tiny mu" style="margin-top:4px">${withSession ? `<a href="#session-${esc(c.sid)}">Session ${esc(c.no)}</a> · ` : ''}<button class="at" data-go="${esc(c.sid)}" data-t="${+c.at}">${hms(c.at)}</button>${c.confidence < .6 ? ' · Claude was unsure' : ''}</div></div>
@@ -736,34 +1103,83 @@ function paneInsights(s, m) {
 
 function viewCodex() {
   const f = S.cf, q = norm(f.q);
-  const list = S.ents.filter(e => (f.type === 'all' || e.type === f.type) && (!q || norm([e.name, ...(e.aliases || []), e.summary].join(' ')).includes(q)));
+  const list = S.ents.filter(e => (f.type === 'all' || (f.type === 'hidden' ? !known(e) : e.type === f.type)) && (!q || norm([e.name, ...(e.aliases || []), e.summary, e.pub?.summary].join(' ')).includes(q)));
   const counts = {}; S.ents.forEach(e => counts[e.type] = (counts[e.type] || 0) + 1);
+  const hidden = S.player ? 0 : S.ents.filter(e => !known(e)).length;
   const sel = S.arg && ent(S.arg);
   const groups = Object.keys(TYPES).map(t => [t, list.filter(e => e.type === t)]).filter(([, l]) => l.length);
-  return `<div class="hero"><div><h1>Codex</h1><p class="mu">Everyone and everything your table has met. Approved lore changes write themselves in here, with the session and the moment they came from.</p></div>
-   <div class="row"><button class="btn" data-a="importNotes">Import notes with Claude</button><button class="btn pri" data-a="newEntry">New entry</button></div></div>
+  const blurb = e => String((S.player ? e.summary || e.history?.at(-1)?.text : e.summary) || '').slice(0, 90);
+  return `<div class="hero"><div><h1>Codex</h1><p class="mu">${S.player ? 'Everyone and everything your party has met, with what you learned and when.' : 'Everyone and everything your table has met. Approved lore changes write themselves in here, with the session and the moment they came from.'}</p></div>
+   ${S.player ? '' : `<div class="row"><button class="btn" data-a="importNotes">Import notes with Claude</button><button class="btn pri" data-a="newEntry">New entry</button></div>`}</div>
    <div class="tools"><input type="search" id="cq" data-live placeholder="Search the codex" value="${esc(f.q)}" aria-label="Search the codex">
-   <span class="chip${f.type === 'all' ? ' on' : ''}" data-ct="all">All ${S.ents.length}</span>${Object.entries(TYPES).filter(([t]) => counts[t]).map(([t, l]) => `<span class="chip${f.type === t ? ' on' : ''}" data-ct="${t}">${esc(l)} ${counts[t]}</span>`).join('')}</div>
-   ${!S.ents.length ? `<div class="empty"><h2>The codex is empty</h2><p>It fills up as you approve lore changes. You can also add entries by hand, or import your existing notes (Obsidian or any text) and let Claude sort them into entries.</p></div>` :
-   `<div class="codex"><div class="elist">${groups.map(([t, l]) => `<h5>${esc(TYPES[t])}</h5>${l.map(e => `<a href="#entry-${esc(e.id)}" class="${sel && sel.id === e.id ? 'on' : ''}"><b>${esc(e.name)}</b>${e.status && !['alive', 'known', 'active', 'owned'].includes(e.status) ? `<span class="tag ${esc(e.status)}">${esc(e.status)}</span>` : e.attitude ? `<span class="tag ${esc(e.attitude)}">${esc(e.attitude)}</span>` : '<span></span>'}<small>${esc((e.summary || '').slice(0, 90))}</small></a>`).join('')}`).join('') || '<p class="mu" style="padding:14px">Nothing matches.</p>'}</div>
-   <div>${sel ? entryEditor(sel) : `<div class="empty">Pick an entry to read or edit it.</div>`}</div></div>`}`;
+   <span class="chip${f.type === 'all' ? ' on' : ''}" data-ct="all">All ${S.ents.length}</span>${Object.entries(TYPES).filter(([t]) => counts[t]).map(([t, l]) => `<span class="chip${f.type === t ? ' on' : ''}" data-ct="${t}">${esc(l)} ${counts[t]}</span>`).join('')}
+   ${hidden ? `<span class="chip${f.type === 'hidden' ? ' on' : ''}" data-ct="hidden">${EYE_OFF} Hidden from players ${hidden}</span>` : ''}</div>
+   ${!S.ents.length ? (S.player ? `<div class="empty"><h2>The codex is empty</h2><p>It fills up as your party meets people, places and things.</p></div>` : `<div class="empty"><h2>The codex is empty</h2><p>It fills up as you approve lore changes. You can also add entries by hand, or import your existing notes (Obsidian or any text) and let Claude sort them into entries.</p></div>`) :
+   `<div class="codex"><div class="elist">${groups.map(([t, l]) => `<h5>${esc(TYPES[t])}</h5>${l.map(e => `<a href="#entry-${esc(e.id)}" class="${sel && sel.id === e.id ? 'on' : ''}"><b>${!S.player && !known(e) ? EYE_OFF + ' ' : ''}${esc(e.name)}</b>${e.status && !['alive', 'known', 'active', 'owned'].includes(e.status) ? `<span class="tag ${esc(e.status)}">${esc(e.status)}</span>` : e.attitude ? `<span class="tag ${esc(e.attitude)}">${esc(e.attitude)}</span>` : '<span></span>'}<small>${esc(blurb(e))}</small></a>`).join('')}`).join('') || '<p class="mu" style="padding:14px">Nothing matches.</p>'}</div>
+   <div>${sel ? (S.player ? entryView(sel) : entryEditor(sel)) : `<div class="empty">Pick an entry to read${S.player ? '' : ' or edit'} it.</div>`}</div></div>`}`;
 }
 function entryEditor(e) {
-  const hist = [...(e.history || [])].sort((a, b) => (b.no || 0) - (a.no || 0) || (b.at || 0) - (a.at || 0));
+  const hist = (e.history || []).map((h, i) => ({...h, key: h.cid || h.rid || 'i' + i})).sort((a, b) => (b.no || 0) - (a.no || 0) || (b.at || 0) - (a.at || 0));
+  const v = pubEntity(e), isK = known(e), xs = secretsOf(e);
+  const sees = [v.status, v.attitude, v.level && `level ${v.level}`, v.holder && `held by ${v.holder}`].filter(Boolean).map(esc).join(' · ');
   return `<form class="card" id="entryForm" data-id="${esc(e.id)}" style="display:grid;gap:12px">
-   <div class="row" style="justify-content:space-between"><span class="tag">${esc(TYPE1[e.type] || e.type)}</span><span class="tiny mu">${e.firstSeen && sess(e.firstSeen) ? `First seen in session ${esc(sess(e.firstSeen).no)}` : ''}</span></div>
+   <div class="row" style="justify-content:space-between"><span class="tag">${esc(TYPE1[e.type] || e.type)}${isK ? '' : ` · ${EYE_OFF} hidden from players`}</span><span class="tiny mu">${e.firstSeen && sess(e.firstSeen) ? `First seen in session ${esc(sess(e.firstSeen).no)}` : ''}</span></div>
    <input name="name" class="ttl" value="${esc(e.name)}" aria-label="Name" required>
    <div class="grid2"><label class="f"><span>Type</span><select name="type">${Object.keys(TYPE1).map(t => `<option value="${t}"${t === e.type ? ' selected' : ''}>${TYPE1[t]}</option>`).join('')}</select></label>
    <label class="f"><span>Status</span><select name="status">${[...new Set([...statuses(e.type), e.status].filter(Boolean))].map(x => `<option${x === e.status ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></label>
    ${['npc', 'faction', 'creature', 'pc'].includes(e.type) ? `<label class="f"><span>Attitude toward the party</span><select name="attitude"><option value="">—</option>${ATT.map(a => `<option${a === e.attitude ? ' selected' : ''}>${a}</option>`).join('')}</select></label>` : ''}
    ${e.type === 'pc' ? `<label class="f"><span>Level</span><input name="level" type="number" min="1" max="30" value="${esc(e.level || '')}"></label>` : ''}
    ${e.type === 'item' ? `<label class="f"><span>Held by</span><input name="holder" value="${esc(e.holder || '')}"></label>` : ''}
-   <label class="f"><span>Also known as (comma separated)</span><input name="aliases" value="${esc((e.aliases || []).join(', '))}"></label></div>
-   <label class="f"><span>Summary</span><textarea name="summary" rows="4">${esc(e.summary || '')}</textarea></label>
-   <label class="f"><span>DM notes (kept out of player recaps)</span><textarea name="notes" rows="3">${esc(e.notes || '')}</textarea></label>
+   <label class="f"><span>Also known as (comma separated; players never see these)</span><input name="aliases" value="${esc((e.aliases || []).join(', '))}"></label></div>
+   <label class="f"><span>Summary (yours: players never see it)</span><textarea name="summary" rows="4">${esc(e.summary || '')}</textarea></label>
+   <label class="f"><span>DM notes (never shown to players)</span><textarea name="notes" rows="3">${esc(e.notes || '')}</textarea></label>
    ${(e.relations || []).length ? `<div class="sm"><b>Relationships:</b> ${e.relations.map(esc).join(' · ')}</div>` : ''}
+   <fieldset class="pubbox"><legend>What players know</legend>
+    <label class="check"><input type="checkbox" name="known" id="known"${isK ? ' checked' : ''}><span>Players know about ${esc(e.name)}</span></label>
+    <div data-ifknown style="display:grid;gap:10px"${isK ? '' : ' hidden'}>
+     <p class="tiny mu" style="margin:0">${shareOn() ? 'Players see' : 'Once you share the campaign, players see'}: <b>${esc(v.name)}</b>${sees ? ` · ${sees}` : ''}, ${v.history.length} thing${v.history.length === 1 ? '' : 's'} the table learned${v.summary ? ', and the summary below' : ''}.</p>
+     <label class="f"><span>Summary for players</span><textarea name="pubSummary" rows="3" placeholder="Leave it empty and players read what the table learned, session by session.">${esc(e.pub?.summary || '')}</textarea></label>
+     ${S.sample ? `<button type="button" class="btn small" data-a="draftPub" style="justify-self:start"${v.history.length ? '' : ' disabled'}>Draft it from what the table learned</button>` : ''}
+    </div>
+    <p class="tiny mu" data-ifhidden style="margin:0"${isK ? ' hidden' : ''}>Hidden: players don't see this entry. It appears for them once a lore change about it is applied, once they learn one of its spoilers, or when you tick the box.</p>
+    <h4>Spoilers</h4>
+    <p class="tiny mu" style="margin:0">What players must not see until they learn it: a twist, a true name, the next step of the villain's plan. After each session Claude checks which ones the party learned at the table and proposes lifting the spoiler tag; you can also lift it yourself. One twist per spoiler, so they can come out one at a time. To remove one, clear its text and save.</p>
+    ${xs.map(x => `<div class="secret"><input name="sec-${esc(x.id)}" value="${esc(x.text)}" aria-label="Spoiler"><span class="st${x.revealed ? ' ok' : ''}">${x.revealed ? (x.revealed.no != null ? `Learned in session ${esc(x.revealed.no)}` : 'Learned') : 'Spoiler'}</span>${x.revealed ? `<button type="button" class="btn small" data-unreveal="${esc(x.id)}">Make it a spoiler again</button>` : `<button type="button" class="btn small" data-reveal="${esc(x.id)}">Lift spoiler…</button>`}</div>`).join('')}
+    <label class="f"><span>New spoiler</span><input name="newSecret" placeholder="${esc(['npc', 'faction', 'creature'].includes(e.type) ? `What ${e.name} is hiding` : 'Something the party has not found out yet')}"></label>
+   </fieldset>
    <div class="row end"><button type="button" class="btn ghost dg" data-a="delEntry">Delete</button><button type="button" class="btn" data-a="mergeEntry">Merge into…</button>${S.sample ? `<button type="button" class="btn" data-a="sumEntry">Rewrite summary with Claude</button>` : ''}<button class="btn pri">Save</button></div>
-   <div><h3 style="margin-bottom:12px">History</h3>${hist.length ? `<ul class="hist">${hist.map(h => `<li><div class="tiny mu">${sess(h.sid) ? `<a href="#session-${esc(h.sid)}">Session ${esc(h.no)}</a> · <button type="button" class="at" data-go="${esc(h.sid)}" data-t="${+h.at}">${hms(h.at)}</button>` : `Session ${esc(h.no)}`}${h.kind && h.kind !== 'fact' && h.kind !== 'new' ? ` · ${esc(KIND_LABEL[h.kind] || h.kind)}${h.value ? ` → ${esc(h.value)}` : ''}` : ''}</div><div>${esc(h.text)}</div>${h.quote ? `<div class="q sm mu"><i>“${esc(h.quote)}”</i></div>` : ''}</li>`).join('')}</ul>` : `<p class="mu sm">No history yet. Approved lore changes land here.</p>`}</div></form>`;
+   <div><h3 style="margin-bottom:12px">History</h3>${hist.length ? `<ul class="hist">${hist.map(h => `<li class="${h.hidden ? 'off' : ''}"><div class="tiny mu">${sess(h.sid) ? `<a href="#session-${esc(h.sid)}">Session ${esc(h.no)}</a> · <button type="button" class="at" data-go="${esc(h.sid)}" data-t="${+h.at}">${hms(h.at)}</button>` : h.no != null ? `Session ${esc(h.no)}` : 'Between sessions'}${h.kind === 'reveal' ? ' · Spoiler learned' : h.kind && h.kind !== 'fact' && h.kind !== 'new' ? ` · ${esc(KIND_LABEL[h.kind] || h.kind)}${h.value ? ` → ${esc(h.value)}` : ''}` : ''}${h.hidden ? ' · hidden from players' : ''}</div><div>${esc(h.text)}</div>${h.quote ? `<div class="q sm mu"><i>“${esc(h.quote)}”</i></div>` : ''}<button type="button" class="btn small ghost fh" data-facthide="${esc(h.key)}">${h.hidden ? 'Show to players' : 'Hide from players'}</button></li>`).join('')}</ul>` : `<p class="mu sm">No history yet. Approved lore changes land here.</p>`}</div></form>`;
+}
+function entryView(e) {
+  const facts = [...(e.history || [])].sort(byTime).reverse(), mine = notesAbout(e), first = e.firstSeen && sess(e.firstSeen);
+  const tags = [e.status && `<span class="tag ${esc(e.status)}">${esc(e.status)}</span>`, e.attitude && `<span class="tag ${esc(e.attitude)}">${esc(e.attitude)}</span>`, e.level && `<span class="tag">level ${esc(e.level)}</span>`, e.holder && `<span class="tag">held by ${esc(e.holder)}</span>`].filter(Boolean).join('');
+  return `<div style="display:grid;gap:14px"><article class="card" style="display:grid;gap:12px">
+   <div class="row" style="justify-content:space-between"><span class="tag">${esc(TYPE1[e.type] || e.type)}</span><span class="tiny mu">${first ? `First met in <a href="#session-${esc(first.id)}">session ${esc(first.no)}</a>` : ''}</span></div>
+   <h2 style="font-size:clamp(26px,3.4vw,36px)">${esc(e.name)}</h2>
+   ${tags ? `<div class="row" style="gap:6px">${tags}</div>` : ''}
+   ${e.summary ? `<p style="margin:0">${linkify(e.summary)}</p>` : ''}
+   ${(e.relations || []).length ? `<div class="sm"><b>Relationships:</b> ${e.relations.map(linkify).join(' · ')}</div>` : ''}
+   <div><h3 style="margin-bottom:12px">What the party has learned</h3>${facts.length ? `<ul class="hist">${facts.map(h => { const s = h.sid && sess(h.sid); return `<li><div class="tiny mu">${s ? `<a href="#session-${esc(s.id)}">Session ${esc(h.no)}</a>${+s.chunks ? ` · <button type="button" class="at" data-go="${esc(s.id)}" data-t="${+h.at}">${hms(h.at)}</button>` : ''}` : h.no != null ? `Session ${esc(h.no)}` : 'Between sessions'}${h.kind === 'reveal' ? ' · <b>Revealed</b>' : h.kind && !['fact', 'new'].includes(h.kind) ? ` · ${esc(KIND_LABEL[h.kind] || h.kind)}${h.value ? ` → ${esc(h.value)}` : ''}` : ''}</div><div>${linkify(h.text)}</div>${h.quote ? `<div class="sm mu"><i>“${esc(h.quote)}”</i></div>` : ''}</li>`; }).join('')}</ul>` : '<p class="mu sm">Nothing written down yet.</p>'}</div></article>
+   <section class="card" style="display:grid;gap:10px"><h3>Your notes on ${esc(e.name)}</h3>${mine.map(n => noteCard(n)).join('')}${quickNote(`data-eid="${esc(e.id)}"`, `Something to remember about ${e.name}`)}</section></div>`;
+}
+function noteCard(n) {
+  const s = n.sid && sess(n.sid), when = new Date(n.updated || n.created || 0).toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'});
+  return `<article class="note"><div class="row" style="justify-content:space-between;align-items:baseline"><h3>${esc(n.title || '')}</h3><span class="tiny mu">${esc(when)}${s ? ` · <a href="#session-${esc(s.id)}">session ${esc(s.no)}</a>` : ''}</span></div>
+   <div class="nb">${linkify(n.body)}</div><div class="row end"><button class="btn small ghost" data-editn="${esc(n.id)}">Edit</button></div></article>`;
+}
+function viewNotes() {
+  const q = norm(S.nf.q), list = N.list.filter(n => !q || norm(`${n.title} ${n.body}`).includes(q)), pcs = S.players.filter(p => p.role !== 'dm');
+  return `<div class="hero"><div><h1>My notes</h1><p class="mu">${{db: 'Saved to your Claude account, so they follow you to any device.', local: 'Kept in this browser only: download a copy now and then.', mem: 'This browser can’t keep them after you leave: download them before you go.'}[N.mode]} Your DM and the other players can't read them.</p></div>
+   <div class="row"><button class="btn pri" data-a="newNote">New note</button></div></div>
+   ${N.mode === 'db' && N.local ? `<div class="notice"><span>You have <b>${N.local} note${N.local === 1 ? '' : 's'}</b> kept in this browser.</span><button class="btn pri" data-a="moveNotes">Move them to your account</button></div>` : ''}
+   <div class="two"><div style="display:grid;gap:14px;align-content:start">
+    <div class="tools" style="margin:0"><input type="search" id="nq" placeholder="Search your notes" value="${esc(S.nf.q)}" aria-label="Search your notes"><span class="tiny mu">${N.list.length} note${N.list.length === 1 ? '' : 's'}</span></div>
+    ${!N.ready ? '<p class="mu">Loading your notes…</p>' : list.length ? `<div class="notes">${list.map(noteCard).join('')}</div>` : N.list.length ? '<div class="empty">Nothing matches.</div>' : `<div class="empty"><h2>Nothing written yet</h2><p>Clues, names, promises, theories, the loot you mean to sell: write it down here. Names from the codex turn into links by themselves.</p><button class="btn pri" data-a="newNote">Write your first note</button></div>`}
+   </div><aside class="rail">
+    <div class="card" style="display:grid;gap:10px"><h3>Who you play</h3><select id="meSel" aria-label="Who you play"><option value="">Choose your character</option>${pcs.map(p => `<option value="${esc(p.id)}"${p.id === N.me ? ' selected' : ''}>${esc(p.character || p.name)}${p.character ? ` (${esc(p.name)})` : ''}</option>`).join('')}</select><p class="tiny mu" style="margin:0">Claude uses it for your journal entries and when you ask about “me”.</p></div>
+    <div class="card" style="display:grid;gap:10px"><h3>Take them with you</h3><button class="btn" data-a="notesMd">Download my notes (.md)</button><button class="btn" data-a="obsidian">Obsidian vault (.zip)</button>
+     <label class="btn" style="justify-content:center">Import notes<input type="file" id="notesIn" accept=".md,.txt,.markdown" multiple hidden></label>
+     <p class="tiny mu" style="margin:0">The vault holds the shared recaps, the party's codex and your notes, linked to each other.</p></div></aside></div>`;
 }
 function viewChanges() {
   const p = pending(), done = S.changes.filter(c => c.state !== 'pending').sort((a, b) => (b.appliedAt || b.created || 0) - (a.appliedAt || a.created || 0)).slice(0, 40);
@@ -774,11 +1190,13 @@ function viewChanges() {
    ${done.length ? `<h2 style="margin:30px 0 10px">Recently handled</h2><div class="list">${done.map(c => changeCard(c, true)).join('')}</div>` : ''}`;
 }
 function viewAsk() {
-  const sug = ['What happened last session?', 'Who is hostile to the party right now?', 'What open threads have we left hanging?', S.ents.find(e => e.type === 'npc') ? `What do we know about ${S.ents.find(e => e.type === 'npc').name}?` : 'Which NPCs have we met?'];
-  return `<div class="hero"><div><h1>Ask the archive</h1><p class="mu">Claude answers from your codex, recaps and transcripts, and says which session it found things in.</p></div>${S.ask.length ? `<button class="btn ghost" data-a="clearAsk">New conversation</button>` : ''}</div>
+  const foe = S.ents.find(e => e.attitude === 'hostile' || e.attitude === 'unfriendly'), npc = S.ents.find(e => e.type === 'npc');
+  const sug = S.player ? ['What happened last session?', foe ? `What do we know about ${foe.name}?` : npc ? `What do we know about ${npc.name}?` : 'Who have we met so far?', 'Which leads haven’t we followed up?', 'What did I write down in my notes?']
+    : ['What happened last session?', 'Who is hostile to the party right now?', 'What open threads have we left hanging?', npc ? `What do we know about ${npc.name}?` : 'Which NPCs have we met?'];
+  return `<div class="hero"><div><h1>${S.player ? 'Ask about the story' : 'Ask the archive'}</h1><p class="mu">${S.player ? 'Claude answers from what your party has learned: the shared recaps and transcripts, the codex and your own notes. Your DM’s secrets are not on this page, so it cannot spoil them.' : 'Claude answers from your codex, recaps and transcripts, and says which session it found things in.'}</p></div>${S.ask.length ? `<button class="btn ghost" data-a="clearAsk">New conversation</button>` : ''}</div>
    ${!S.sample ? `<div class="empty">Open this page inside Claude to ask questions.</div>` : `<div class="chat" id="chat">${S.ask.map(t => `<div class="msg ${t.role === 'user' ? 'me' : 'cl'}">${esc(t.content)}</div>`).join('')}${S.askBusy ? `<div class="msg cl" id="askLive">${esc(S.askBusy.text || 'Looking through the archive…')}</div>` : ''}</div>
    ${!S.ask.length ? `<div class="row" style="margin:6px 0 14px">${sug.map(q => `<button class="chip" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>` : ''}
-   <form id="askForm" class="row" style="max-width:820px;margin-top:14px;flex-wrap:nowrap"><input name="q" id="askQ" value="${esc(S.askDraft || '')}" placeholder="Ask about your campaign" autocomplete="off" aria-label="Question" ${S.askBusy ? 'disabled' : ''}><button class="btn pri" ${S.askBusy ? 'disabled' : ''}>Ask</button>${S.askBusy ? `<button type="button" class="btn" data-a="stopAsk">Stop</button>` : ''}</form>`}`;
+   <form id="askForm" class="row" style="max-width:820px;margin-top:14px;flex-wrap:nowrap"><input name="q" id="askQ" value="${esc(S.askDraft || '')}" placeholder="${S.player ? 'Ask about the story so far' : 'Ask about your campaign'}" autocomplete="off" aria-label="Question" ${S.askBusy ? 'disabled' : ''}><button class="btn pri" ${S.askBusy ? 'disabled' : ''}>Ask</button>${S.askBusy ? `<button type="button" class="btn" data-a="stopAsk">Stop</button>` : ''}</form>`}`;
 }
 function viewTable() {
   const c = S.camp;
@@ -790,6 +1208,7 @@ function viewTable() {
     <label class="f"><span>Recap tone</span><input name="tone" value="${esc(c.tone || '')}" placeholder="vivid and faithful, like a good fantasy novel"></label>
     <label class="f"><span>How hard Claude thinks</span><select name="depth"><option value="">Standard (faster, uses less of your plan)</option><option value="deep"${c.depth === 'deep' ? ' selected' : ''}>Deeper (most capable model, slower)</option></select></label>
     <div class="row end"><button class="btn pri">Save</button></div></form>
+   ${shareCard()}
    <section class="card"><div class="row" style="justify-content:space-between"><h2>Players</h2><button class="btn small" data-a="addPlayer">Add player</button></div>
     <div class="list" style="margin-top:12px">${S.players.map(p => `<div class="row" style="justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:10px"><span class="row" style="gap:10px"><i class="dot" style="background:${pig(p.color)};width:16px;height:16px"></i><span><b>${esc(p.name)}</b>${p.role === 'dm' ? ' · DM' : p.character ? ` · ${esc(p.character)}` : ''}<br><span class="tiny mu">${p.voice?.embedding ? `Voice known from ${esc(p.voice.n)} session${p.voice.n === 1 ? '' : 's'}` : 'Voice not learned yet'}</span></span></span><button class="btn small" data-editp="${esc(p.id)}">Edit</button></div>`).join('') || '<p class="mu">No players yet.</p>'}</div></section>
    <section class="card" style="display:grid;gap:10px"><h2>Getting recordings in, free</h2>
@@ -807,6 +1226,24 @@ python scribe/pipeline/scribe.py transcribe session.m4a --speakers ${Math.max(2,
     <label class="btn" style="justify-content:center">Restore a backup<input type="file" accept=".json" id="restore" hidden></label>
     <p class="tiny mu">Campaign id: <code>${esc(S.cid)}</code></p></div>
    <div class="card"><h3>Danger zone</h3><p class="tiny mu">Deletes this campaign's sessions, transcripts, codex and changes from the database.</p><button class="btn dg" data-a="delCamp">Delete campaign</button></div></aside></div>`;
+}
+
+function shareCard() {
+  const c = S.camp, tr = c.share?.transcripts !== false;
+  if (!shareOn()) return `<section class="card" style="display:grid;gap:10px"><h2>Share with your players</h2>
+    <p class="sm" style="margin:0">Give your players their own view of this campaign: the recaps you choose to share, a codex of everyone and everything they have met (only what they learned at the table, never your notes or spoilers), and a Claude that answers from that alone, so it can't spoil a twist. Each player also keeps private notes.</p>
+    <div class="row"><button class="btn pri" data-a="shareOn">Turn on player sharing</button></div></section>`;
+  const nS = S.sessions.filter(s => s.shared).length, nR = S.sessions.filter(s => !s.shared && s.recap).length, nE = S.ents.filter(known).length, nH = S.ents.length - nE;
+  return `<section class="card" style="display:grid;gap:12px"><div class="row" style="justify-content:space-between"><h2>Share with your players</h2><span class="tag completed">On</span></div>
+   <p class="sm" style="margin:0">Players see <b>${nS} session${nS === 1 ? '' : 's'}</b> and <b>${nE} codex entr${nE === 1 ? 'y' : 'ies'}</b>${nH ? `; ${nH} entr${nH === 1 ? 'y stays' : 'ies stay'} hidden` : ''}. Share sessions from their pages. Your summaries and DM notes, spoilers, prep ideas and table insights never leave your side.</p>
+   <p class="tiny mu" id="syncState" style="margin:0">${syncText()}</p>
+   <label class="check"><input type="checkbox" id="shareTr"${tr ? ' checked' : ''}><span class="sm">Include the transcripts of shared sessions</span></label>
+   <div class="row">${nR ? `<button class="btn" data-a="shareAll">Share all ${nR} recap${nR === 1 ? '' : 's'}</button>` : ''}<button class="btn" data-a="previewOn">Preview as a player</button><button class="btn ghost dg" data-a="shareOff">Stop sharing</button></div>
+   <details class="sm"><summary>How players get in</summary><ol>
+    <li>Click <b>Share</b> at the top right of this page and invite each player by email, or turn on the link and send it to them.</li>
+    <li>They sign in with their own Claude account. Anything they ask Claude runs on their own plan, not yours.</li>
+    <li>Invite them as <b>Viewers</b>: they can read everything shared and keep notes in their own browser.</li>
+    <li>A player you invite as an <b>Editor</b> gets notes that follow them to every device, but Editors can also change this page itself, which could expose your secrets. Make someone an Editor only if you would trust them with your notes.</li></ol></details></section>`;
 }
 
 /* ======================================================================= dialogs */
@@ -956,18 +1393,20 @@ async function playerDialog(id) {
 }
 async function newEntry() {
   await modal(`<h2>New codex entry</h2><div class="grid2"><label class="f"><span>Name</span><input id="n" required></label><label class="f"><span>Type</span><select id="t">${Object.keys(TYPE1).map(t => `<option value="${t}"${t === 'npc' ? ' selected' : ''}>${TYPE1[t]}</option>`).join('')}</select></label></div>
-   <label class="f"><span>Summary</span><textarea id="s" rows="3"></textarea></label><div class="row end"><button class="btn" data-x>Cancel</button><button class="btn pri" id="ok">Add</button></div>`, (mm, close) => {
+   <label class="f"><span>Summary</span><textarea id="s" rows="3"></textarea></label>
+   <label class="check"><input type="checkbox" id="k"><span>The party already knows about this</span></label><p class="tiny mu" style="margin:0">Otherwise it stays hidden from players until it comes up at the table.</p>
+   <div class="row end"><button class="btn" data-x>Cancel</button><button class="btn pri" id="ok">Add</button></div>`, (mm, close) => {
     $('#ok', mm).onclick = async () => {
       const name = $('#n', mm).value.trim(); if (!name) return $('#n', mm).focus();
-      const t = $('#t', mm).value, id = 'e-' + uid(); close(true);
-      await save(`${P.ents(S.cid)}/${id}`, {id, name, type: t, status: statuses(t)[0], attitude: '', aliases: [], summary: $('#s', mm).value.trim(), notes: '', tags: [], history: [], created: Date.now(), updated: Date.now()});
+      const t = $('#t', mm).value, id = 'e-' + uid(), k = $('#k', mm).checked; close(true);
+      await save(`${P.ents(S.cid)}/${id}`, {id, name, type: t, status: statuses(t)[0], attitude: '', aliases: [], summary: $('#s', mm).value.trim(), notes: '', tags: [], history: [], pub: {known: k || t === 'pc'}, created: Date.now(), updated: Date.now()});
       location.hash = 'entry-' + id;
     };
   });
 }
 async function importNotes() {
   if (!S.sample) return toast('Open this page inside Claude to import notes with Claude.');
-  await modal(`<h2>Import your notes</h2><p class="sm mu">Pick Markdown or text files (an Obsidian vault's notes work well) or paste notes. Claude sorts them into codex entries; you check the list before anything is added.</p>
+  await modal(`<h2>Import your notes</h2><p class="sm mu">Pick Markdown or text files (an Obsidian vault's notes work well) or paste notes. Claude sorts them into codex entries; you check the list before anything is added. Imported entries stay hidden from players until they come up at the table.</p>
    <label class="btn" style="justify-content:center">Choose files<input type="file" id="f" multiple accept=".md,.txt,.markdown" hidden></label>
    <textarea id="p" rows="6" placeholder="Paste notes here"></textarea><p class="sm mu" id="st"></p><div id="res" class="list"></div>
    <div class="row end"><button class="btn" data-x>Close</button><button class="btn" id="go">Read with Claude</button><button class="btn pri" id="add" hidden>Add checked entries</button></div>`, (mm, close) => {
@@ -993,10 +1432,77 @@ async function importNotes() {
     };
     $('#add', mm).onclick = async () => {
       const pick = $$('input[data-i]:checked', mm).map(x => found[+x.dataset.i]); close(true);
-      for (const x of pick) { const id = 'e-' + uid(), t = TYPE1[x.type] ? x.type : 'lore'; await save(`${P.ents(S.cid)}/${id}`, {id, name: String(x.name).slice(0, 120), type: t, status: statuses(t).includes(x.status) ? x.status : statuses(t)[0], attitude: ATT.includes(x.attitude) ? x.attitude : '', aliases: (Array.isArray(x.aliases) ? x.aliases : []).map(String).slice(0, 8), summary: String(x.summary || ''), notes: '', tags: [], history: [], created: Date.now(), updated: Date.now()}); }
+      for (const x of pick) { const id = 'e-' + uid(), t = TYPE1[x.type] ? x.type : 'lore'; await save(`${P.ents(S.cid)}/${id}`, {id, name: String(x.name).slice(0, 120), type: t, status: statuses(t).includes(x.status) ? x.status : statuses(t)[0], attitude: ATT.includes(x.attitude) ? x.attitude : '', aliases: (Array.isArray(x.aliases) ? x.aliases : []).map(String).slice(0, 8), summary: String(x.summary || ''), notes: '', tags: [], history: [], pub: {known: t === 'pc'}, created: Date.now(), updated: Date.now()}); }
       toast(`Added ${pick.length} entr${pick.length === 1 ? 'y' : 'ies'}.`);
     };
   });
+}
+
+async function revealDialog(eid, xid) {
+  const e = ent(eid), x = secretsOf(e).find(y => y.id === xid); if (!x) return;
+  const ss = [...S.sessions].sort((a, b) => (+b.no || 0) - (+a.no || 0));
+  await modal(`<h2>Lift the spoiler tag</h2><blockquote>${esc(x.text)}</blockquote>
+   <label class="f"><span>When did the party learn it?</span><select id="w">${ss.map((s, i) => `<option value="${esc(s.id)}"${i === 0 ? ' selected' : ''}>Session ${esc(s.no)}${s.title ? `: ${esc(s.title)}` : ''}</option>`).join('')}<option value="">Between sessions</option></select></label>
+   <p class="sm mu" style="margin:0">It becomes one of the things players can read about ${esc(e.name)}${known(e) ? '' : ', and the entry itself becomes visible to them'}.</p>
+   <div class="row end"><button class="btn" data-x>Cancel</button><button class="btn pri" id="ok">Lift it</button></div>`, (mm, close) => {
+    $('#ok', mm).onclick = async () => { const sid = $('#w', mm).value; close(true); await revealSecret(eid, xid, sid); toast('Players can see it now.'); };
+  });
+}
+async function draftPub(id, btn) {
+  const e = ent(id), facts = e && pubEntity(e).history;
+  if (!facts?.length) return toast('The table has not learned anything about this entry yet.');
+  btn.disabled = true; btn.textContent = 'Claude is writing…';
+  try {
+    const r = await S.sample(`Write a short codex summary for the players of a tabletop campaign about this ${TYPE1[e.type] || 'entry'}: two to four sentences, present tense, from the party's point of view. Use ONLY the facts below, which the party learned at the table. Add nothing else, not even likely guesses.\n\nName: ${e.name}\nWhat the party learned:\n${facts.map(f => `- Session ${f.no ?? '?'}: ${f.text}`).join('\n')}\n\nPlain text only.`, {modelTier: 'quick'});
+    const ta = $('#entryForm [name=pubSummary]');
+    if (ta) { ta.value = r.text.trim(); S.dirty = true; ta.focus(); toast('Check the draft, then Save.'); }
+  } catch (err) { toast(claudeErr(err)); }
+  btn.disabled = false; btn.textContent = 'Draft it from what the table learned';
+}
+async function noteDialog(id, preset = {}) {
+  const n = id ? N.list.find(x => x.id === id) : {title: '', body: '', sid: preset.sid || null, eids: preset.eids || []};
+  if (!n) return;
+  const ss = [...S.sessions].sort((a, b) => (+b.no || 0) - (+a.no || 0));
+  await modal(`<h2>${id ? 'Edit note' : 'New note'}</h2>
+   <label class="f"><span>Title (optional)</span><input id="nt" value="${esc(n.title)}"></label>
+   <label class="f"><span>Note</span><textarea id="nb" rows="10">${esc(n.body)}</textarea></label>
+   <label class="f"><span>About a session (optional)</span><select id="ns"><option value="">No particular session</option>${ss.map(s => `<option value="${esc(s.id)}"${s.id === n.sid ? ' selected' : ''}>Session ${esc(s.no)}${s.title ? `: ${esc(s.title)}` : ''}</option>`).join('')}</select></label>
+   <p class="tiny mu" style="margin:0">Names from the codex link themselves. ${noteWhere()}</p>
+   <div class="row end">${id ? '<button class="btn ghost dg" id="rm">Delete</button>' : ''}<button class="btn" data-x>Cancel</button><button class="btn pri" id="ok">Save</button></div>`, (mm, close) => {
+    $('#ok', mm).onclick = async () => {
+      const body = $('#nb', mm).value.trim(), title = $('#nt', mm).value.trim(); if (!body && !title) return $('#nb', mm).focus();
+      close(true); if (await putNote({...n, title, body, sid: $('#ns', mm).value || null})) toast('Saved to your notes.');
+    };
+    $('#rm', mm) && ($('#rm', mm).onclick = async () => { close(true); if (await confirmBox('Delete this note?', 'It will be gone for good.', 'Delete', true)) await dropNote(id); });
+  });
+}
+async function journal(sid, btn) {
+  const s = sess(sid), me = N.me && player(N.me);
+  if (!S.sample) return toast('Open this page inside Claude to use Claude.');
+  if (!me) { toast('First choose who you play.'); location.hash = 'notes'; return; }
+  if (!s?.recap?.text) return toast('This session has no recap yet.');
+  const who = me.character || me.name;
+  btn.disabled = true; btn.textContent = 'Claude is writing…';
+  try {
+    const r = await S.sample(`Write a journal entry by ${who}${me.blurb ? `, ${me.blurb},` : ''} in the tabletop campaign "${S.camp.name}", about session ${s.no}. First person, past tense, 150 to 250 words, in the character's voice. No game mechanics or dice. Use only what happened in the recap below and invent no new events.\n\nRECAP\n${s.recap.short || ''}\n\n${s.recap.text}\nEND\n\nPlain text only, no title.`, {modelTier: 'default'});
+    if (await putNote({title: `Session ${s.no}: ${who}'s journal`, body: r.text.trim(), sid: s.id, eids: [findEntity(who, 'pc')?.id].filter(Boolean)})) toast('Journal entry saved to your notes.');
+  } catch (e) { toast(claudeErr(e)); }
+  btn.disabled = false; btn.textContent = 'Write my journal entry';
+}
+const notesMarkdown = () => `# ${S.camp.name}: my notes\n\n` + [...N.list].sort((a, b) => (a.created || 0) - (b.created || 0)).map(n => {
+  const s = n.sid && sess(n.sid);
+  return `## ${noteTitle(n)}\n\n_${new Date(n.created || n.updated || 0).toISOString().slice(0, 10)}${s ? ` · session ${s.no}` : ''}_\n\n${n.body}\n`;
+}).join('\n');
+async function importNoteFiles(files) {
+  let n = 0; const have = new Set(N.list.map(x => norm(x.title) + '|' + norm(x.body)));
+  for (const f of files) {
+    const text = (await f.text()).replace(/^﻿/, '').replace(/\r\n/g, '\n');
+    // a file downloaded from here holds many notes under ## headings; any other file is one note
+    const parts = /^# .+: my notes\s*$/m.test(text.split('\n')[0]) ? text.split(/^## /m).slice(1).map(p => { const [h, ...rest] = p.split('\n'); return {title: h.trim(), body: rest.join('\n').replace(/^\s*_[^\n]*_\s*\n/, '').trim()}; })
+      : [{title: (text.match(/^#\s+(.+)$/m)?.[1] || f.name.replace(/\.(md|txt|markdown)$/i, '')).trim(), body: text.replace(/^---\n[\s\S]*?\n---\n/, '').replace(/^#\s+.+\n/, '').trim()}];
+    for (const p of parts) { const k = norm(p.title) + '|' + norm(p.body); if ((p.body || p.title) && !have.has(k)) { have.add(k); if (await putNote(p)) n++; } }
+  }
+  toast(n ? `Imported ${n} note${n === 1 ? '' : 's'}.` : 'Nothing new to import.');
 }
 
 /* ======================================================================= ask the archive */
@@ -1005,10 +1511,22 @@ async function ask(q) {
   S.ask.push({role: 'user', content: q.trim()});
   const ctl = new AbortController(); S.askBusy = {ctl, text: ''}; render(true);
   const recaps = S.sessions.filter(s => s.recap).sort((a, b) => a.no - b.no).map(s => `Session ${s.no} (${s.date})${s.title ? ` "${s.title}"` : ''}: ${s.recap.short || ''}`).join('\n');
-  const rules = `You are the archivist of the tabletop campaign "${S.camp.name}". Answer the DM's questions from the campaign records only. Cite the session number (and time, when you have it) for facts. If the records don't say, say so plainly. Be concise.\n${rosterText()}\n\nSession summaries:\n${recaps || '(none yet)'}\n\nCodex (name | type | status | attitude):\n${codexBrief(q, 9000)}`;
-  const tools = S.tools ? [
-    {name: 'get_entry', description: 'Read one codex entry in full: summary, DM notes and its dated history. Input: the entry name.', inputSchema: {type: 'object', properties: {name: {type: 'string'}}, required: ['name']},
-      execute: ({name}) => { const e = findEntity(String(name)); if (!e) throw new Error('No entry by that name'); return {name: e.name, type: e.type, status: e.status, attitude: e.attitude, level: e.level, holder: e.holder, aliases: e.aliases, summary: e.summary, notes: e.notes, relations: e.relations, history: (e.history || []).map(h => `S${h.no} ${hms(h.at)}: ${h.text}`).slice(-30)}; }},
+  const me = S.player && N.me && player(N.me);
+  const rules = S.player ? `You are the chronicler of the party in the tabletop campaign "${S.camp.name}", helping one player remember what their party has learned. Answer only from the party's records below and from the tools: the session recaps the DM shared, the party's codex (only what the party has learned), shared transcripts, and this player's own private notes. The DM keeps their secrets elsewhere: when the records don't say, tell the player the party hasn't learned that (or it isn't in the records) and never invent lore. If they ask for theories, offer them clearly labelled as guesses. Cite session numbers. Be concise.
+${me ? `The player you are helping is ${me.name}, who plays ${me.character || 'no character listed'}.\n` : ''}${rosterText()}\n\nSession summaries:\n${recaps || '(none shared yet)'}\n\nThe party's codex (name | type | status | attitude):\n${codexBrief(q, 9000)}\n\nThe player's notes (titles; read them with search_my_notes):\n${N.list.slice(0, 40).map(n => `- ${noteTitle(n)}`).join('\n') || '(none yet)'}`
+    : `You are the archivist of the tabletop campaign "${S.camp.name}". Answer the DM's questions from the campaign records only. Cite the session number (and time, when you have it) for facts. If the records don't say, say so plainly. Be concise.\n${rosterText()}\n\nSession summaries:\n${recaps || '(none yet)'}\n\nCodex (name | type | status | attitude):\n${codexBrief(q, 9000)}`;
+  const tools = S.tools && S.player ? [
+    {name: 'get_entry', description: 'Read what the party has learned about one codex entry: summary, dated facts and the player\'s own notes on it. Input: the entry name.', inputSchema: {type: 'object', properties: {name: {type: 'string'}}, required: ['name']},
+      execute: ({name}) => { const e = findEntity(String(name)); if (!e) throw new Error('The party has no entry by that name'); return {name: e.name, type: e.type, status: e.status, attitude: e.attitude, level: e.level, holder: e.holder, summary: e.summary, relations: e.relations, learned: (e.history || []).map(h => `S${h.no ?? '?'} ${hms(h.at)}: ${h.text}`).slice(-40), my_notes: notesAbout(e).slice(0, 6).map(n => `${noteTitle(n)}: ${String(n.body).slice(0, 500)}`)}; }},
+    {name: 'search_transcripts', description: 'Search the shared session transcripts for words or a name. Returns up to 25 matching lines with session number, time and speaker.', inputSchema: {type: 'object', properties: {query: {type: 'string'}}, required: ['query']},
+      execute: async ({query}) => { const qn = norm(query), out = []; for (const s of [...S.sessions].filter(s => +s.chunks > 0).sort((a, b) => b.no - a.no)) { const ls = await loadLines(s.id), m = spkMap(s); for (const l of ls) if (norm(l.t).includes(qn)) { out.push(`S${s.no} ${hms(l.s)} ${spk(m, l.k).label}: ${l.t.slice(0, 300)}`); if (out.length >= 25) return out; } } return out.length ? out : 'No matches'; }},
+    {name: 'get_recap', description: 'Read the full shared recap, highlights and open threads of one session. Input: the session number.', inputSchema: {type: 'object', properties: {number: {type: 'number'}}, required: ['number']},
+      execute: ({number}) => { const s = S.sessions.find(x => +x.no === +number); if (!s) throw new Error('That session has not been shared'); return s.recap ? {title: s.title, recap: s.recap.text, highlights: (s.recap.highlights || []).map(h => `${h.speaker}: ${h.text}`), threads: s.recap.threads} : 'That session has no recap yet.'; }},
+    {name: 'search_my_notes', description: 'Search this player\'s own notes for words or a name. Returns up to 10 notes.', inputSchema: {type: 'object', properties: {query: {type: 'string'}}, required: ['query']},
+      execute: ({query}) => { const qn = norm(query), hits = N.list.filter(n => !qn || norm(`${n.title} ${n.body}`).includes(qn)).slice(0, 10); return hits.length ? hits.map(n => ({title: noteTitle(n), session: n.sid ? sess(n.sid)?.no ?? null : null, text: String(n.body).slice(0, 1500)})) : 'No matching notes'; }},
+  ] : S.tools ? [
+    {name: 'get_entry', description: 'Read one codex entry in full: summary, DM notes, secrets, what players know and its dated history. Input: the entry name.', inputSchema: {type: 'object', properties: {name: {type: 'string'}}, required: ['name']},
+      execute: ({name}) => { const e = findEntity(String(name)); if (!e) throw new Error('No entry by that name'); return {name: e.name, type: e.type, status: e.status, attitude: e.attitude, level: e.level, holder: e.holder, aliases: e.aliases, summary: e.summary, notes: e.notes, relations: e.relations, players_know_it: known(e), summary_for_players: e.pub?.summary || '', secrets: secretsOf(e).map(x => `${x.revealed ? `[revealed${x.revealed.no != null ? ' in session ' + x.revealed.no : ''}] ` : '[not revealed] '}${x.text}`), history: (e.history || []).map(h => `S${h.no} ${hms(h.at)}: ${h.text}${h.hidden ? ' (hidden from players)' : ''}`).slice(-30)}; }},
     {name: 'search_transcripts', description: 'Search every session transcript for words or a name. Returns up to 25 matching lines with session number, time and speaker.', inputSchema: {type: 'object', properties: {query: {type: 'string'}}, required: ['query']},
       execute: async ({query}) => { const qn = norm(query), out = []; for (const s of [...S.sessions].sort((a, b) => b.no - a.no)) { const ls = await loadLines(s.id), m = spkMap(s); for (const l of ls) if (norm(l.t).includes(qn)) { out.push(`S${s.no} ${hms(l.s)} ${spk(m, l.k).label}: ${l.t.slice(0, 300)}`); if (out.length >= 25) return out; } } return out.length ? out : 'No matches'; }},
     {name: 'get_recap', description: 'Read the full recap, beats and open threads of one session. Input: the session number.', inputSchema: {type: 'object', properties: {number: {type: 'number'}}, required: ['number']},
@@ -1058,14 +1576,20 @@ async function exportObsidian() {
   const z = new JSZip(), root = fileSafe(S.camp.name);
   for (const s of S.sessions) {
     z.file(`${root}/Sessions/${sessName(s)}.md`, recapMd(s));
+    if (S.player && !+s.chunks) continue;
     const lines = await loadLines(s.id), m = spkMap(s);
     z.file(`${root}/Transcripts/${sessName(s)} (transcript).md`, `# ${sessName(s)}: transcript\n\n` + lines.filter(l => !spk(m, l.k).ignore).map(l => `**[${hms(l.s)}] ${spk(m, l.k).label}:** ${l.t}`).join('\n\n'));
   }
   for (const e of S.ents) {
     const hist = [...(e.history || [])].sort((a, b) => (a.no || 0) - (b.no || 0) || (a.at || 0) - (b.at || 0));
-    const fm = `---\ntype: ${e.type}\nstatus: ${e.status || ''}\n${e.attitude ? `attitude: ${e.attitude}\n` : ''}${e.level ? `level: ${e.level}\n` : ''}${e.holder ? `holder: ${JSON.stringify(e.holder)}\n` : ''}aliases: [${(e.aliases || []).map(a => JSON.stringify(a)).join(', ')}]\ntags: [${['codex', e.type, ...(e.tags || [])].map(t => JSON.stringify(t)).join(', ')}]\n---\n`;
-    const body = `# ${e.name}\n\n${e.summary || ''}\n\n${(e.relations || []).length ? `**Relationships:** ${e.relations.join(' · ')}\n\n` : ''}${e.notes ? `> [!secret] DM notes\n> ${e.notes.replace(/\n/g, '\n> ')}\n\n` : ''}${hist.length ? `## History\n${hist.map(h => { const s = sess(h.sid); return `- ${s ? `[[${sessName(s)}]]` : `Session ${h.no}`} \`${hms(h.at)}\`: ${h.text}${h.quote ? `\n  > “${h.quote}”` : ''}`; }).join('\n')}\n` : ''}`;
+    const fm = `---\ntype: ${e.type}\nstatus: ${e.status || ''}\n${S.player ? '' : `players: ${known(e) ? 'known' : 'hidden'}\n`}${e.attitude ? `attitude: ${e.attitude}\n` : ''}${e.level ? `level: ${e.level}\n` : ''}${e.holder ? `holder: ${JSON.stringify(e.holder)}\n` : ''}aliases: [${(e.aliases || []).map(a => JSON.stringify(a)).join(', ')}]\ntags: [${['codex', e.type, ...(e.tags || [])].map(t => JSON.stringify(t)).join(', ')}]\n---\n`;
+    const body = `# ${e.name}\n\n${e.summary || ''}\n\n${(e.relations || []).length ? `**Relationships:** ${e.relations.join(' · ')}\n\n` : ''}${e.notes ? `> [!secret] DM notes\n> ${e.notes.replace(/\n/g, '\n> ')}\n\n` : ''}${secretsOf(e).length ? `> [!secret] Secrets\n${secretsOf(e).map(x => `> - ${x.revealed ? `(revealed${x.revealed.no != null ? ` in session ${x.revealed.no}` : ''}) ` : ''}${String(x.text).replace(/\n/g, ' ')}`).join('\n')}\n\n` : ''}${e.pub?.summary ? `**For players:** ${e.pub.summary}\n\n` : ''}${hist.length ? `## History\n${hist.map(h => { const s = sess(h.sid); return `- ${s ? `[[${sessName(s)}]]` : `Session ${h.no}`} \`${hms(h.at)}\`: ${h.text}${h.quote ? `\n  > “${h.quote}”` : ''}`; }).join('\n')}\n` : ''}`;
     z.file(`${root}/Codex/${TYPES[e.type] || 'Lore'}/${fileSafe(e.name)}.md`, fm + body);
+  }
+  if (S.player) for (const n of N.list) {
+    const s = n.sid && sess(n.sid), L = linker();
+    const body = L.rx ? String(n.body).replace(L.rx, m => { const e = ent(L.map.get(m.toLowerCase())); return e ? `[[${fileSafe(e.name)}${fileSafe(e.name) === m ? '' : '|' + m}]]` : m; }) : n.body;
+    z.file(`${root}/My notes/${fileSafe(noteTitle(n))} ${n.id.slice(-4)}.md`, `---\ncreated: ${new Date(n.created || 0).toISOString().slice(0, 10)}\n${s ? `session: "[[${sessName(s)}]]"\n` : ''}tags: [my-notes]\n---\n# ${noteTitle(n)}\n\n${body}\n`);
   }
   z.file(`${root}/${root}.md`, `# ${S.camp.name}\n\n## Sessions\n${[...S.sessions].sort((a, b) => a.no - b.no).map(s => `- [[${sessName(s)}]] (${s.date})`).join('\n')}\n\n## Codex\n${Object.entries(TYPES).map(([t, l]) => { const es = S.ents.filter(e => e.type === t); return es.length ? `### ${l}\n${es.map(e => `- [[${fileSafe(e.name)}]]${e.status && !['alive', 'known', 'active', 'owned'].includes(e.status) ? ` (${e.status})` : ''}`).join('\n')}` : ''; }).filter(Boolean).join('\n\n')}\n`);
   await offer(`${root}.zip`, await z.generateAsync({type: 'blob'}), 'application/zip');
@@ -1082,12 +1606,12 @@ async function restore(file) {
   if (b?.format !== 'session-scribe-backup/1') return toast('That file is not a Session Scribe backup.');
   if (!await confirmBox('Restore backup?', `This creates a new campaign "${b.campaign?.name} (restored)" with ${b.sessions?.length || 0} sessions and ${b.entities?.length || 0} codex entries. Your current campaigns are not touched.`, 'Restore')) return;
   const cid = 'c-' + uid(); toast('Restoring… keep this page open.', 60000);
-  await save(P.camp(cid), {...b.campaign, id: cid, name: `${b.campaign?.name || 'Campaign'} (restored)`, created: Date.now()});
+  await save(P.camp(cid), {...b.campaign, id: cid, name: `${b.campaign?.name || 'Campaign'} (restored)`, share: null, created: Date.now()});
   const prevCid = S.cid; S.cid = cid;
   for (const p of b.players || []) await save(`${P.players(cid)}/${p.id}`, p);
   for (const e of b.entities || []) await save(`${P.ents(cid)}/${e.id}`, e);
   for (const c of b.changes || []) await save(`${P.changes(cid)}/${c.id}`, c);
-  for (const s of b.sessions || []) { const {lines, ...doc} = s; const ch = linesToChunks(lines || []); for (let i = 0; i < ch.length; i++) await save(`${P.chunks(cid, s.id)}/${String(i).padStart(3, '0')}`, {i, lines: ch[i]}); await save(`${P.sessions(cid)}/${s.id}`, {...doc, chunks: ch.length}); }
+  for (const s of b.sessions || []) { const {lines, ...doc} = s; const ch = linesToChunks(lines || []); for (let i = 0; i < ch.length; i++) await save(`${P.chunks(cid, s.id)}/${String(i).padStart(3, '0')}`, {i, lines: ch[i]}); await save(`${P.sessions(cid)}/${s.id}`, {...doc, shared: false, chunks: ch.length}); }
   S.cid = prevCid; openCamp(cid); toast('Restored.');
 }
 async function deleteSession(sid) {
@@ -1105,6 +1629,7 @@ async function deleteCampaign() {
     (mm, close) => $('#ok', mm).onclick = () => $('#n', mm).value.trim() === name ? close(true) : toast('The name does not match.'));
   if (!ok) return;
   const cid = S.cid; toast('Deleting… keep this page open.', 60000);
+  if (S.camp.share?.on) { try { await wipeParty(cid); } catch (e) { dbErr(e); } }
   for (const s of S.sessions) { const snap = await C(P.chunks(cid, s.id)).get(); for (const d of snap.docs) await del(`${P.chunks(cid, s.id)}/${d.id}`); await del(`${P.sessions(cid)}/${s.id}`); }
   for (const k of ['players', 'ents', 'changes']) for (const x of S[k]) await del(`${P[k](cid)}/${x.id}`);
   await del(P.camp(cid)); S.cid = null; S.camp = null; lset('scribe.cid', ''); location.hash = 'chronicle'; toast('Campaign deleted.');
@@ -1122,6 +1647,14 @@ document.addEventListener('click', async e => {
   if (d.q) return ask(d.q);
   if (d.jump !== undefined) return jumpTo(+d.jump);
   if (d.go) { const sid = d.go; S.stab = 'transcript'; S.tf = {q: '', spk: ''}; S.pendingJump = +d.t; if (S.view === 'session' && S.arg === sid) return render(true); location.hash = 'session-' + sid; return; }
+  if (d.editn) return noteDialog(d.editn);
+  if (S.player) { // the party's view: reading, notes and Claude; nothing here writes the DM's records
+    if (!['copyRecap', 'obsidian', 'clearAsk', 'stopAsk', 'newNote', 'notesMd', 'moveNotes', 'journal', 'previewOff'].includes(d.a)) return;
+  }
+  const fid = () => $('#entryForm')?.dataset.id;
+  if (d.reveal) return revealDialog(fid(), d.reveal);
+  if (d.unreveal) return hideSecret(fid(), d.unreveal);
+  if (d.facthide) return toggleFact(fid(), d.facthide);
   if (d.line) return lineSpeaker(+d.line);
   if (d.apply) { t.disabled = true; return applyChange(d.apply); }
   if (d.reject) { const c = S.changes.find(x => x.id === d.reject); return save(`${P.changes(S.cid)}/${c.id}`, {...c, state: 'rejected'}); }
@@ -1156,6 +1689,23 @@ document.addEventListener('click', async e => {
     case 'delEntry': { const id = $('#entryForm').dataset.id, en = ent(id); if (await confirmBox('Delete entry?', `${en.name} and its history will be removed from the codex.`, 'Delete', true)) { await del(`${P.ents(S.cid)}/${id}`); location.hash = 'codex'; } return; }
     case 'mergeEntry': return mergeEntry($('#entryForm').dataset.id);
     case 'sumEntry': return summarizeEntry($('#entryForm').dataset.id, t);
+    case 'draftPub': return draftPub(fid(), t);
+    case 'shareOn': return startSharing();
+    case 'shareOff': return stopSharing();
+    case 'shareSess': return shareSession(S.arg, true);
+    case 'unshareSess': return shareSession(S.arg, false);
+    case 'shareAll': {
+      const l = S.sessions.filter(s => !s.shared && s.recap); t.disabled = true;
+      for (const s of l) { upsert('sessions', {...s, shared: true}); await patch(`${P.sessions(S.cid)}/${s.id}`, {shared: true}); }
+      render(); return toast(`Shared ${l.length} session${l.length === 1 ? '' : 's'} with your players.`);
+    }
+    case 'previewOn': S.backHash = location.hash.slice(1) || 'table'; return setMode(true, true);
+    case 'previewSess': S.backHash = location.hash.slice(1); return setMode(true, true, 'session-' + S.arg);
+    case 'previewOff': return setMode(false, false, S.backHash || 'chronicle');
+    case 'newNote': return noteDialog(null, S.view === 'session' && S.arg ? {sid: S.arg} : S.view === 'codex' && S.arg ? {eids: [S.arg]} : {});
+    case 'notesMd': return N.list.length ? offer(`${fileSafe(S.camp.name)} - my notes.md`, notesMarkdown(), 'text/markdown') : toast('You have no notes yet.');
+    case 'moveNotes': t.disabled = true; return moveLocalNotes();
+    case 'journal': return journal(S.arg, t);
   }
 });
 async function mergeEntry(id) {
@@ -1206,17 +1756,13 @@ document.addEventListener('submit', async e => {
     await patch(P.camp(S.cid), d); render(); return toast('Saved.');
   }
   if (f.id === 'askForm') { const q = str('q'); S.askDraft = ''; return ask(q); }
-  if (f.id === 'entryForm') {
-    const id = f.dataset.id, e0 = ent(id); if (!e0) return;
-    const d = {...clone(e0), name: str('name') || e0.name, type: str('type'), status: str('status'), summary: str('summary'), notes: str('notes'),
-      aliases: str('aliases').split(',').map(x => x.trim()).filter(Boolean), updated: Date.now()};
-    if (fd.has('attitude')) d.attitude = str('attitude');
-    if (fd.has('level')) d.level = +str('level') || null;
-    if (fd.has('holder')) d.holder = str('holder');
-    if (!statuses(d.type).includes(d.status) && d.type !== e0.type) d.status = statuses(d.type)[0];
-    S.dirty = false; upsert('ents', d);
-    if (await save(`${P.ents(S.cid)}/${id}`, d)) toast('Saved.');
-    return render();
+  if (f.id === 'entryForm') { await saveEntryForm(f); return render(); }
+  if (f.id === 'quickNote') {
+    const body = str('body'), b = f.querySelector('button'); if (!body) return;
+    if (b) b.disabled = true;
+    const ok = await putNote({body, eids: f.dataset.eid ? [f.dataset.eid] : [], sid: f.dataset.sid || null});
+    if (b) b.disabled = false;
+    if (ok) { f.reset(); S.dirty = false; render(); toast('Saved to your notes.'); }
   }
 });
 document.addEventListener('input', e => {
@@ -1225,6 +1771,8 @@ document.addEventListener('input', e => {
   if (t.id === 'tq') { S.tf.q = t.value; clearTimeout(S.tqT); S.tqT = setTimeout(fillTranscript, 200); return; }
   if (t.id === 'cq') { S.cf.q = t.value; clearTimeout(S.cqT); S.cqT = setTimeout(() => render(true), 250); return; }
   if (t.id === 'askQ') { S.askDraft = t.value; return; }
+  if (t.id === 'nq') { S.nf.q = t.value; clearTimeout(S.nqT); S.nqT = setTimeout(() => render(true), 250); return; }
+  if (['meSel', 'shareTr', 'notesIn'].includes(t.id)) return;
   if (t.matches('input,textarea,select')) S.dirty = true; // an unsaved edit: snapshots wait until it is saved or left
 });
 document.addEventListener('change', async e => {
@@ -1242,6 +1790,14 @@ document.addEventListener('change', async e => {
     return;
   }
   if (t.id === 'restore' && t.files[0]) return restore(t.files[0]);
+  if (t.id === 'meSel') return setMe(t.value);
+  if (t.id === 'notesIn' && t.files.length) { const fs = [...t.files]; t.value = ''; return importNoteFiles(fs); }
+  if (t.id === 'known') { $$('[data-ifknown]', t.form).forEach(x => x.hidden = !t.checked); $$('[data-ifhidden]', t.form).forEach(x => x.hidden = t.checked); return; }
+  if (t.id === 'shareTr' && shareOn()) {
+    S.camp = {...S.camp, share: {...S.camp.share, transcripts: t.checked}}; upsert('camps', S.camp);
+    if (await patch(P.camp(S.cid), {share: S.camp.share})) toast(t.checked ? 'Players can read the transcripts of shared sessions.' : 'Transcripts are no longer shared with players.');
+    return;
+  }
 });
 document.addEventListener('click', e => { if (e.target.id === 'addP') { const box = $('#prow'); box.insertAdjacentHTML('beforeend', prow()); box.lastElementChild.querySelector('input').focus(); } });
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'sTitle') e.target.blur(); });

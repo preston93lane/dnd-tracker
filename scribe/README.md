@@ -1,0 +1,115 @@
+# Session Scribe
+
+A free session scribe for tabletop games. Record the session, get a transcript that knows
+who spoke, and let Claude write the recap, pull out highlights, and propose changes to your
+campaign notes from the moments you call out, such as "the party gains favor with Lady
+Seraphine" or "Brother Aldric is now dead". You approve each change, and you can undo it.
+
+It costs nothing to run:
+
+| Part | Runs on | Cost |
+|---|---|---|
+| Speech-to-text and speaker labels | your computer, or a Claude Code session ([pipeline](pipeline/scribe.py)) | free, open models, no account |
+| The app: chronicle, codex, lore changes, Q&A | a Claude artifact ([app](app/)) | free; its database comes with the artifact |
+| Recap, insights, lore extraction, Q&A answers | Claude, from inside the app | your existing Claude plan |
+
+**Open the app:** https://claude.ai/artifact/3Vg8y2x8WKc5ZNypvnUSBW (private to you until you share it).
+
+## How a session gets in
+
+```
+recording ──► pipeline (local, free) ──► transcript.json ──► app ──► Claude writes recap + lore changes ──► you approve ──► codex
+  phone mic       voice activity                                Who's who: confirm names
+  Craig zip       speech-to-text (Parakeet)                     (voices are remembered)
+  Drive/Dropbox   who-spoke-when (pyannote)
+                  voiceprints (TitaNet)
+```
+
+1. **Record.** A phone in the middle of the table works. If you play on Discord, the free
+   [Craig](https://craig.chat) bot records one track per person, so every line is named for
+   certain.
+2. **Transcribe**, either way:
+   - **Claude Code (nothing to install):** start a Claude Code session on this repository and
+     paste the prompt from the app's Table page, with a link to the recording. The
+     [`session-scribe` skill](../.claude/skills/session-scribe/SKILL.md) downloads it,
+     transcribes it, and puts the session straight into the app.
+   - **Your own computer** (Python 3.10+; ffmpeg optional):
+     ```bash
+     pip install -r scribe/pipeline/requirements.txt
+     python scribe/pipeline/scribe.py transcribe session.m4a --speakers 5 --voices voices.json --out out
+     ```
+     Then open the app, press **Add a session**, and drop in `out/transcript.json`.
+     `voices.json` comes from the app's Table page once you have named speakers once.
+     The first run downloads about 700 MB of models.
+   - **Already have a transcript?** Paste it into **Add a session**: "Name: line" text,
+     `[0:12:03] Name: line`, WebVTT/SRT subtitles, or JSON with speaker segments (Otter,
+     Zoom, Discord bots and Gemini all produce one of these).
+3. **Who's who.** Match each voice to a player once. The app learns their voiceprints, and
+   the pipeline names them by itself next time. When two voices are close, the app pre-selects
+   the likely player and flags it for you to confirm.
+4. **Write the recap with Claude.** Claude reads the transcript in parts, then writes:
+   - a player-facing recap and a "previously on" to read aloud;
+   - DM beats with timestamps;
+   - highlights, quotes, and an award for each player;
+   - open threads and prep ideas for next session;
+   - notes on spotlight and pacing.
+
+   It also proposes **lore changes**: statuses, attitudes, levels, who holds an item, quest
+   progress, new people, places and facts. Your spoken rulings carry a red seal. Apply them
+   one at a time, or all DM callouts at once.
+
+## The app
+
+- **Chronicle**: one chapter per session, with a ribbon showing who spoke when.
+- **Session page**, in four tabs:
+  - **Recap.**
+  - **Transcript**: search it, filter by speaker or callouts, fix who said a line, and
+    find-and-replace misheard names. Claude suggests these fixes.
+  - **Lore changes.**
+  - **Insights**: talk time, how the session's time was spent, and scenes.
+- **Codex**: characters, NPCs, places, factions, items, quests and lore. Each entry keeps a
+  history linking back to the session and moment it came from. **Import notes with Claude**
+  turns existing notes (an Obsidian vault, any text) into entries.
+- **Lore changes**: everything waiting for your nod, and recently applied changes with undo.
+- **Ask**: questions about the campaign, answered from the codex, recaps and transcripts, with
+  session references.
+- **Table**: players and their voiceprints, campaign settings, and how deeply Claude thinks.
+  Exports: an Obsidian vault (.zip), a full backup (.json), and voices.json for the pipeline.
+
+Everything lives in the artifact's database, under `campaigns/<id>/…`. A sample campaign,
+"Sample: The Shattered Crown", came from the pipeline's test run. Delete it from its Table
+page when you no longer want it.
+
+Sharing: anyone you share the artifact with can read the whole campaign, DM notes included.
+Keep it private, or export recaps for players with **Copy recap for players**.
+
+## How well it works
+
+All numbers below come from test recordings with five synthetic voices, echo and background
+noise, not from a real table:
+
+| Check | Result |
+|---|---|
+| Speaking time given to the right person (one mic, 5 voices) | 92% |
+| Word error rate | 7.9%, inflated by how numbers are written ("19 plus 4") and by words the synthetic voices slurred |
+| Known voices named in a new session | 3 of 4 named correctly; the 4th flagged as a close call (correct guess, for you to confirm) |
+| Craig multi-track | every line named correctly (each track is one person) |
+| Speed, 4 CPU cores | about 7.5× faster than real time on 20 minutes of audio, so a 4-hour session takes about 30 minutes |
+
+Real tables are harder: people talk over each other, players do voices, and a phone far
+from a quiet player hears little. Craig avoids most of that. Fantasy names are often
+misheard. Claude prefers your codex spellings, and the app offers one-click name fixes.
+
+Parakeet was chosen over Whisper models (small.en, distil-large-v3, large-v3-turbo): it is
+2–7× faster on CPU and was no worse on these tests. `--asr parakeet-v3` covers 25 European
+languages.
+
+## Files
+
+- `app/index.html`, `app/app.js`: the artifact, written in plain JavaScript with no build step.
+- `pipeline/scribe.py`: has three commands.
+  - `transcribe` turns audio, a Craig zip or a folder of tracks into `transcript.json` and `transcript.md`.
+  - `pack` turns `transcript.json` into the app's database documents, plus upload batches.
+  - `models` downloads the models ahead of time.
+- `../.claude/skills/session-scribe/SKILL.md`: the end-to-end skill for Claude Code.
+- `PLAN.md`: research, free-tier limits, competitors, and the roadmap.

@@ -10,7 +10,7 @@ const uid = () => Date.now().toString(36).slice(-5) + Math.random().toString(36)
 const clone = o => JSON.parse(JSON.stringify(o ?? null));
 const hms = t => { t = Math.max(0, Math.round(+t || 0)); return `${Math.floor(t / 3600)}:${String(Math.floor(t % 3600 / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
 const secs = v => { if (typeof v === 'number') return v; const p = String(v || '').trim().split(':').map(Number); if (p.some(isNaN) || !p.length) return 0; return p.reduce((a, b) => a * 60 + b, 0); };
-const dur = t => { t = Math.round(+t || 0); if (t < 60) return `${t} s`; const h = Math.floor(t / 3600), m = Math.round(t % 3600 / 60); return h ? `${h}h ${String(m).padStart(2, '0')}m` : `${m} min`; };
+const dur = t => { t = Math.round(+t || 0); if (t < 60) return `${t} s`; const all = Math.round(t / 60), h = Math.floor(all / 60), m = all % 60; return h ? `${h}h ${String(m).padStart(2, '0')}m` : `${m} min`; };
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const niceDate = s => { if (!s) return ''; const [y, m, d] = String(s).split('-').map(Number); if (!y) return s; return new Date(y, (m || 1) - 1, d || 1).toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'}); };
 const lget = k => { try { return localStorage.getItem(k); } catch { return null; } };
@@ -770,8 +770,8 @@ function viewTable() {
     <p class="sm"><b>Transcribe with Claude Code (no install):</b> start a Claude Code session on your dnd-tracker repository and paste this, with a link to the recording (Dropbox or Google Drive) or a Craig zip:</p>
     <pre>Use the session-scribe skill to transcribe my session recording: PASTE-LINK-HERE
 Session Scribe campaign id: ${esc(S.cid)}</pre><button class="btn small" data-a="copyPrompt" style="justify-self:start">Copy prompt</button>
-    <p class="sm"><b>Or on your own computer:</b> install Python and ffmpeg, then</p>
-    <pre>pip install sherpa-onnx numpy
+    <p class="sm"><b>Or on your own computer:</b> install Python 3.10 or newer, then, in your dnd-tracker folder:</p>
+    <pre>pip install -r scribe/pipeline/requirements.txt
 python scribe/pipeline/scribe.py transcribe session.m4a --speakers ${Math.max(2, S.players.length)} --voices voices.json --out out</pre>
     <p class="sm">and add <code>out/transcript.json</code> with <b>Add a session</b>. ${voices.length ? 'Download voices.json below so known voices are named automatically.' : 'After you name speakers once, voices.json lets the next session name them automatically.'}</p>
     <p class="sm"><b>Already have a transcript?</b> Paste anything with “Name: line” or subtitle times (Otter, Zoom, Discord bots, Gemini).</p></section></div>

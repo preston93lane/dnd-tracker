@@ -660,7 +660,7 @@ def main():
     t.set_defaults(fn=cmd_transcribe)
     p = sub.add_parser("pack", help="transcript.json -> app database documents")
     p.add_argument("transcript")
-    p.add_argument("--campaign", required=True, help="campaign id from the app's Settings")
+    p.add_argument("--campaign", required=True, help="campaign id, shown on the app's Table page")
     p.add_argument("--session", help="session id (default s<YYYYMMDD>-<4 hex>)")
     p.add_argument("--number", type=int, help="session number")
     p.add_argument("--title")

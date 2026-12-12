@@ -41,9 +41,9 @@ recording ──► pipeline (local, free) ──► transcript.json ──► a
      Then open the app, press **Add a session**, and drop in `out/transcript.json`.
    - **Hands-free from a Google Drive folder** (Windows, with Google Drive for desktop): name each
      recording with its session number ("Session 12.m4a", or a Craig zip such as
-     "session12 craig.zip") and put it in a Drive folder. Set the folder and speaker count at the
-     top of [`pipeline/watch-drive.bat`](pipeline/watch-drive.bat), then run it from Task Scheduler
-     every night (or double-click it). It skips recordings still syncing (changed in the last
+     "session12 craig.zip") and put it in a Drive folder. Double-click [`pipeline/watch-drive.bat`](pipeline/watch-drive.bat) once: it asks for the folder
+     and how many people talk, remembers them (`watch-drive.bat setup` asks again), and checks the
+     folder. Then run it from Task Scheduler every night. It skips recordings still syncing (changed in the last
      10 minutes), logs to `Session Scribe log.txt` in the folder, and writes
      `Transcripts/Session 12/transcript.json` next to it. Each recording is transcribed once (delete
      its Transcripts folder to redo it); a failure leaves `error.txt` there. Put `voices.json` in the

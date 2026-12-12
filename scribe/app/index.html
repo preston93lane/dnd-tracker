@@ -106,7 +106,7 @@ blockquote footer{font-size:14px;color:var(--mu);margin-top:4px}
 .tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
 .tools input[type=search]{max-width:300px}
 .lines{display:grid;gap:2px}
-.ln{display:grid;grid-template-columns:70px 150px minmax(0,1fr);gap:12px;padding:7px 8px;border-radius:8px;content-visibility:auto;contain-intrinsic-size:auto 46px;align-items:baseline}
+.ln{display:grid;grid-template-columns:70px 150px minmax(0,1fr) auto;gap:12px;padding:7px 8px;border-radius:8px;content-visibility:auto;contain-intrinsic-size:auto 46px;align-items:baseline}
 .ln:hover{background:var(--panel)}
 .ln.hit{background:light-dark(#fff6d6,#3a3214)}
 .ln.flash{animation:flash 1.6s ease-out}
@@ -180,7 +180,7 @@ a.lk:hover{color:var(--lapis)}
 details summary{cursor:pointer;color:var(--lapis)}details ol{margin:8px 0 0;padding-left:20px;display:grid;gap:6px}
 @media(max-width:900px){.two,.codex{grid-template-columns:minmax(0,1fr)}.rail,.elist{position:static;max-height:none}.elist{max-height:340px}}
 @media(max-width:600px){.chapter{grid-template-columns:minmax(0,1fr)}.chapter .no{grid-row:auto;font-size:30px}.steps,.grid2{grid-template-columns:minmax(0,1fr)}
- .ln{grid-template-columns:58px minmax(0,1fr);gap:2px 8px}.ln .t{grid-column:1/-1}.spk{grid-template-columns:minmax(0,1fr)}.bar{grid-template-columns:90px minmax(0,1fr) 70px}
+ .ln{grid-template-columns:58px minmax(0,1fr) auto;gap:2px 8px}.ln .t{grid-column:1/-1;grid-row:2}.spk{grid-template-columns:minmax(0,1fr)}.bar{grid-template-columns:90px minmax(0,1fr) 70px}
  nav.tabs{margin-left:0;width:100%}.top .wrap{gap:8px}}
 @media(prefers-reduced-motion:reduce){.ln.flash,.prog .s.go{animation:none}}
 .linkbtn{background:none;border:0;padding:0;color:var(--lapis);text-decoration:underline;cursor:pointer;font:inherit}
@@ -188,6 +188,10 @@ details summary{cursor:pointer;color:var(--lapis)}details ol{margin:8px 0 0;padd
 .vrow{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:6px 8px;border-radius:6px;cursor:pointer}.vrow:hover{background:var(--panel2)}
 .vrow input[type=checkbox]{width:auto;min-height:0;margin:0}.vrow select{width:auto;min-height:36px}
 .install.btn{background:#ffffff1f;color:var(--bandink);border-color:#ffffff40;min-height:40px}
+.ln .ed{opacity:0;background:none;border:1px solid var(--line);border-radius:6px;padding:2px 8px;font-size:13px;color:var(--mu);cursor:pointer;min-height:0}
+.ln:hover .ed,.ln .ed:focus-visible{opacity:1}.ln .ed:hover{color:var(--ink);border-color:var(--mu)}
+.part2{display:grid;gap:10px;border-top:1px solid var(--line);padding-top:10px}
+@media(hover:none){.ln .ed{opacity:1}}
 </style>
 </head>
 <body>

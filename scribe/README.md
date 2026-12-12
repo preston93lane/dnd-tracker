@@ -63,8 +63,11 @@ recording ──► pipeline (local, free) ──► transcript.json ──► a
 - **Chronicle**: one chapter per session, with a ribbon showing who spoke when.
 - **Session page**, in four tabs:
   - **Recap.**
-  - **Transcript**: search it, filter by speaker or callouts, fix who said a line, and
-    find-and-replace misheard names. Claude suggests these fixes.
+  - **Transcript**: search it and filter by speaker or callouts. Press **Edit** on a line (or
+    the speaker's name) to fix who said it or what was said. You can also give the next lines
+    by the same voice to the right person in one go, or split a line where two people were
+    merged. Talk time, the ribbon, and quotes in the recap and lore changes follow your fixes.
+    **Find & replace** fixes a misheard name everywhere, and Claude suggests those fixes.
   - **Lore changes.**
   - **Insights**: talk time, how the session's time was spent, and scenes.
 - **Codex**: characters, NPCs, places, factions, items, quests and lore. Each entry keeps a
@@ -119,6 +122,14 @@ scratch.
   moment. Nothing else in your notes is ever written. **Add session finds as notes** creates
   notes for new people and places, but only the ones you tick. They go in your folder for
   that type, or `Session Scribe/<Type>/`.
+- **Session notes and backlinks** (desktop app only): each session with a recap gets a note
+  with the recap, what happened, highlights, open threads, prep, and who and what came up. It
+  goes in your `Sessions` (or `Session Notes`) folder if you have one, else
+  `Session Scribe/Sessions/`. If you already have a note named "Session 3", the recap goes at
+  its end instead. Names of your notes become `[[links]]` (the first mention in each
+  paragraph), and each "From the table" line links to its session note. So Obsidian's
+  backlinks show every session an NPC appeared in. You can turn session notes off on the Table
+  page.
 - **When**: the app syncs when it opens and after you apply lore changes. **Sync now** does it
   on demand. In a browser tab you can still import by picking the vault folder, one way only.
 

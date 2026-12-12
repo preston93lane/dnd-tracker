@@ -1037,7 +1037,7 @@ function paneTranscript(s, m) {
    <span class="chip${!S.tf.spk ? ' on' : ''}" data-spk="">Everyone</span>${Object.values(m).filter(x => !x.ignore).map(x => `<span class="chip${S.tf.spk === x.key ? ' on' : ''}" data-spk="${esc(x.key)}"><i class="dot" style="background:${pig(x.color)}"></i>${esc(x.name)}</span>`).join('')}
    <span class="chip${S.tf.spk === '!callouts' ? ' on' : ''}" data-spk="!callouts">${SEAL} Callouts</span>
    ${S.player ? '' : '<button class="btn small" data-a="replace">Find &amp; replace</button>'}</div>
-   <p class="tiny mu" id="tcount"></p><div class="lines" id="lines"><p class="mu">Loading transcript…</p></div>`;
+   <p class="tiny mu"><span id="tcount"></span>${S.player ? '' : ' · Wrong speaker or misheard words? Press <b>Edit</b> on a line, or the speaker’s name.'}</p><div class="lines" id="lines"><p class="mu">Loading transcript…</p></div>`;
 }
 async function fillTranscript() {
   const box = $('#lines'), s = sess(S.arg); if (!box || !s) return;
@@ -1052,8 +1052,8 @@ async function fillTranscript() {
     if (q && !norm(l.t).includes(q) && !norm(sp.name).includes(q)) return '';
     shown++;
     const at = +l.s || 0;
-    const who = S.player ? `<span class="who" style="color:${pig(sp.color)};cursor:default">${esc(sp.label)}</span>` : `<button class="who" data-line="${i}" style="color:${pig(sp.color)}" title="Change who said this">${esc(sp.label)}</button>`;
-    return `<div class="ln${rx ? ' hit' : ''}" id="L${i}" data-s="${at}"><button class="at" data-jump="${at}">${hms(at)}</button>${who}<div class="t">${co ? SEAL : ''}${hi(String(l.t ?? ''), rx)}</div></div>`;
+    const who = S.player ? `<span class="who" style="color:${pig(sp.color)};cursor:default">${esc(sp.label)}</span>` : `<button class="who" data-line="${i}" style="color:${pig(sp.color)}" title="Fix who said this">${esc(sp.label)}</button>`;
+    return `<div class="ln${rx ? ' hit' : ''}" id="L${i}" data-s="${at}"><button class="at" data-jump="${at}">${hms(at)}</button>${who}<div class="t">${co ? SEAL : ''}${hi(String(l.t ?? ''), rx)}</div>${S.player ? '' : `<button class="ed" data-line="${i}" aria-label="Fix this line">Edit</button>`}</div>`;
   }).join('');
   box.innerHTML = html || `<p class="mu">Nothing matches.</p>`;
   const c = $('#tcount'); if (c) c.textContent = `${shown.toLocaleString()} of ${lines.length.toLocaleString()} lines`;
@@ -1424,19 +1424,82 @@ async function reviewNotes(notes) {
 }
 
 // writing back: a block at the end of each linked note, and new notes for what the sessions found
+const noteBase = rel => String(rel).split('/').pop().replace(/\.md$/i, '');
+const wl = (rel, shown) => { const b = noteBase(rel); return `[[${b}${shown && shown !== b ? `|${shown}` : ''}]]`; };
+function wikiLinker(selfId) { // text -> text with the first mention of each linked entry as an Obsidian [[link]]
+  const names = [];
+  for (const e of S.ents) if (e.vault && e.id !== selfId) for (const n of [e.name, ...(e.aliases || [])]) if (String(n).trim().length > 2) names.push({n: String(n).trim(), e});
+  names.sort((a, b) => b.n.length - a.n.length);
+  if (!names.length) return t => String(t);
+  const rx = new RegExp(`(?<![\\p{L}\\p{N}])(${names.map(x => x.n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\p{L}\\p{N}])`, 'giu');
+  const find = w => names.find(x => x.n.toLowerCase() === w.toLowerCase());
+  return t => { const done = new Set(); return String(t).split(/(\[\[[^\]]*\]\])/).map((part, i) => i % 2 ? part : part.replace(rx, w => { const x = find(w); if (!x || done.has(x.e.id)) return w; done.add(x.e.id); return wl(x.e.vault.path, w); })).join(''); };
+}
+const sessLabel = s => `Session ${s.no}`;
+const sessLink = s => s?.vaultNote ? wl(s.vaultNote, sessLabel(s)) : s ? sessLabel(s) : '';
 function tableBlock(e) {
   const h = [...(e.history || [])].sort(byTime); if (!h.length) return '';
+  const link = wikiLinker(e.id);
   const st = [e.status && `**Status:** ${e.status}`, e.attitude && `**Attitude:** ${e.attitude}`, e.level && `**Level:** ${e.level}`, e.holder && `**Held by:** ${e.holder}`, `**Players know it:** ${known(e) ? 'yes' : 'no'}`].filter(Boolean).join(' · ');
-  return `<!-- session-scribe:start (Session Scribe writes this block; edit above it) -->\n## From the table\n${st}\n\n${h.map(x => { const s = sess(x.sid); return `- ${s ? `Session ${s.no}${s.date ? ` (${s.date})` : ''}` : x.no != null ? `Session ${x.no}` : 'Between sessions'}${x.at ? ` ${hms(x.at)}` : ''}: ${x.kind === 'reveal' ? 'Spoiler learned: ' : ''}${String(x.text).replace(/\n+/g, ' ')}${x.hidden ? ' *(hidden from players)*' : ''}`; }).join('\n')}\n<!-- session-scribe:end -->\n`;
+  return `<!-- session-scribe:start (Session Scribe writes this block; edit above it) -->\n## From the table\n${st}\n\n${h.map(x => { const s = sess(x.sid); return `- ${s ? `${sessLink(s)}${s.date ? ` (${s.date})` : ''}` : x.no != null ? `Session ${x.no}` : 'Between sessions'}${x.at ? ` ${hms(x.at)}` : ''}: ${x.kind === 'reveal' ? 'Spoiler learned: ' : ''}${link(String(x.text).replace(/\n+/g, ' '))}${x.hidden ? ' *(hidden from players)*' : ''}`; }).join('\n')}\n<!-- session-scribe:end -->\n`;
 }
 const withBlock = (text, block) => { const base = String(text).replace(BLOCK_RX, '\n').replace(/\s+$/, ''); return block ? `${base}\n\n${block}` : base + '\n'; };
 function folderFor(type) {
   const n = {}; for (const e of S.ents.filter(e => e.type === type && e.vault)) { const d = e.vault.path.split('/').slice(0, -1).join('/'); if (d && !d.startsWith('Session Scribe')) n[d] = (n[d] || 0) + 1; }
   return Object.entries(n).sort((a, b) => b[1] - a[1])[0]?.[0] || `Session Scribe/${TYPES[type] || 'Lore'}`;
 }
+function sessionBlock(s) {
+  const r = s.recap; if (!r) return '';
+  const link = wikiLinker(null), li = a => a.map(x => `- ${x}`).join('\n');
+  const met = S.ents.filter(e => (e.history || []).some(x => x.sid === s.id)).sort((a, b) => a.name.localeCompare(b.name));
+  const order = [...S.sessions].sort((a, b) => (+a.no || 0) - (+b.no || 0)), at = order.findIndex(x => x.id === s.id), prev = order[at - 1], next = order[at + 1];
+  const m = spkMap(s);
+  return [`<!-- session-scribe:start (Session Scribe writes this block; edit above it) -->`,
+    `## ${sessLabel(s)}${s.title ? `: ${s.title}` : ''}`,
+    [s.date && `Played ${s.date}`, prev && `Previous: ${sessLink(prev)}`, next && `Next: ${sessLink(next)}`].filter(Boolean).join(' · '),
+    r.short ? `> **Previously…** ${link(r.short)}` : '',
+    String(r.text || '').split(/\n\s*\n/).filter(Boolean).map(p => link(p.trim())).join('\n\n'),
+    r.beats?.length ? `### What happened\n${li(r.beats.map(b => `${hms(secs(b.at))} ${link(b.text)}`))}` : '',
+    r.highlights?.length ? `### Highlights\n${r.highlights.map(h => `> “${h.text}”\n> — ${h.speaker}, ${hms(secs(h.at))}`).join('\n\n')}` : '',
+    r.threads?.length ? `### Open threads\n${li(r.threads.map(link))}` : '',
+    r.prep?.length ? `### For next session\n${li(r.prep.map(link))}` : '',
+    met.length ? `### Who and what came up\n${met.map(e => e.vault ? wl(e.vault.path, e.name) : e.name).join(' · ')}` : '',
+    (s.speakers || []).length ? `### At the table\n${(s.speakers || []).filter(x => !x.ignore).map(x => spk(m, x.key).label).join(' · ')}` : '',
+    `<!-- session-scribe:end -->`].filter(Boolean).join('\n\n') + '\n';
+}
+async function sessFolder() {
+  if (S.camp.vault?.sessFolder) return S.camp.vault.sessFolder;
+  for (const d of ['Sessions', 'Session Notes', 'Session notes', 'Session Logs', 'Sessions Notes']) if (await S.fs.exists(vfull(d)).catch(() => false)) return d;
+  return 'Session Scribe/Sessions';
+}
+async function pushSessions() { // a note per session with a recap: the DM's own note of that name if there is one, else a new one
+  if (S.camp.vault?.sessions === false) return 0;
+  let wrote = 0, folder = null;
+  for (const s0 of [...S.sessions].sort((a, b) => (+a.no || 0) - (+b.no || 0))) {
+    if (!s0.recap) continue;
+    let s = sess(s0.id), rel = s.vaultNote;
+    if (!rel) {
+      folder = folder || await sessFolder();
+      rel = `${folder}/${fileSafe(sessLabel(s) + (s.title ? ` - ${s.title}` : ''))}.md`;
+      if (s.title && !await S.fs.exists(vfull(rel))) { const plainRel = `${folder}/${sessLabel(s)}.md`; if (await S.fs.exists(vfull(plainRel))) rel = plainRel; }
+      if (!await patch(`${P.sessions(S.cid)}/${s.id}`, {vaultNote: rel})) continue;
+      upsert('sessions', {...s, vaultNote: rel}); s = sess(s.id);
+    }
+  }
+  for (const s of S.sessions.filter(s => s.recap && s.vaultNote)) {
+    const path = vfull(s.vaultNote), block = sessionBlock(s);
+    const text = await S.fs.readFile(path, 'utf8').catch(() => null);
+    if (text == null) {
+      await S.fs.mkdir(vfull(s.vaultNote.split('/').slice(0, -1).join('/')), {recursive: true});
+      await S.fs.writeFile(path, `---\ntype: session\nsession: ${s.no}\n${s.date ? `date: ${s.date}\n` : ''}tags: [session-scribe]\n---\n\n${block}`, 'utf8'); wrote++; continue;
+    }
+    const next = withBlock(text, block); if (next !== text) { await S.fs.writeFile(path, next, 'utf8'); wrote++; }
+  }
+  return wrote;
+}
 async function pushVault() {
   if (!S.fs || !vroot()) return 0;
-  let wrote = 0;
+  let wrote = await pushSessions();
   for (const e0 of S.ents.filter(e => e.vault)) {
     const e = ent(e0.id), block = tableBlock(e), path = vfull(e.vault.path);
     let text; try { text = await S.fs.readFile(path, 'utf8'); } catch { continue; }
@@ -1507,6 +1570,7 @@ function vaultCard() {
    <p class="sm" style="margin:0">Each note becomes a codex entry under your name for it, hidden from players until it comes up at the table. After each session, what happened is written into a <b>From the table</b> section at the end of the note. Nothing else in your notes is changed.</p>
    <form id="vaultForm" style="display:grid;gap:10px"><label class="f"><span>Vault folder</span><input name="path" value="${esc(v.path || '')}" placeholder="~/Documents/My Vault" autocomplete="off"></label>
     <div class="row">${v.path ? '<button class="btn pri" type="button" data-a="vaultSync">Sync now</button>' : ''}<button class="btn${v.path ? '' : ' pri'}">${v.path ? 'Save folder' : 'Connect'}</button>${match}${v.path && loose ? `<button class="btn" type="button" data-a="vaultAdd">Add ${loose} session find${loose === 1 ? '' : 's'} as notes…</button>` : ''}</div></form>
+   ${v.path ? `<label class="check"><input type="checkbox" id="vaultSess"${v.sessions === false ? '' : ' checked'}><span class="sm">Write a note for each session's recap, linked to your notes, in <code>${esc(v.sessFolder || 'Sessions')}</code> (or <code>Session Scribe/Sessions</code> if you have no such folder)</span></label>` : ''}
    <p class="tiny mu" id="vaultState" style="margin:0">${esc(V.state || (linked ? `${linked} entries linked to your vault.` : ''))}</p>
    ${(v.skip || []).length ? `<p class="tiny mu" style="margin:0">${v.skip.length} note${v.skip.length === 1 ? '' : 's'} left out. <button class="linkbtn" data-a="vaultUnskip">Ask about ${v.skip.length === 1 ? 'it' : 'them'} again</button></p>` : ''}
    ${V.newNotes.length ? `<div class="notice"><span>${V.newNotes.length} new note${V.newNotes.length === 1 ? '' : 's'} in your vault.</span><button class="btn pri" data-a="vaultReview">Review</button></div>` : ''}</section>`;
@@ -1631,14 +1695,62 @@ async function whoIsWho(sid) {
 }
 async function lineSpeaker(i) {
   const s = sess(S.arg), lines = await loadLines(s.id), l = lines[i], m = spkMap(s); if (!l) return;
-  await modal(`<h2>Who said this?</h2><p>“${esc(l.t.slice(0, 300))}”</p><label class="f"><span>Speaker</span><select id="w">${Object.values(m).map(x => `<option value="${esc(x.key)}"${x.key === l.k ? ' selected' : ''}>${esc(x.label)}</option>`).join('')}</select></label>
-   <label class="f"><span>Text</span><textarea id="t" rows="4">${esc(l.t)}</textarea></label><div class="row end"><button class="btn" data-x>Cancel</button><button class="btn pri" id="ok">Save line</button></div>`, (mm, close) => {
-    $('#ok', mm).onclick = async () => {
-      const k = $('#w', mm).value, t = $('#t', mm).value.trim(); close(true);
-      await rewriteLines(s.id, ls => ls.map(x => x.s === l.s && x.t === l.t && x.k === l.k ? {...x, k, t: t || x.t} : x));
-      render();
+  let run = 0; for (let j = i + 1; j < lines.length && lines[j].k === l.k; j++) run++;
+  const opts = k => Object.values(m).map(x => `<option value="${esc(x.key)}"${x.key === k ? ' selected' : ''}>${esc(x.label)}</option>`).join('');
+  const was = spk(m, l.k).label;
+  const res = await modal(`<h2>Fix this line</h2><p class="tiny mu" style="margin-top:-6px">${hms(+l.s || 0)} · now ${esc(was)}</p>
+   <label class="f"><span>Who said it</span><select id="w">${opts(l.k)}</select></label>
+   <label class="f"><span>What they said</span><textarea id="t" rows="4">${esc(l.t)}</textarea></label>
+   ${run ? `<label class="check"><input type="checkbox" id="run"><span class="sm">Also give the next ${run} line${run === 1 ? '' : 's'} by ${esc(was)} to this speaker (until someone else talks)</span></label>` : ''}
+   <div id="part2" class="part2" hidden><label class="f"><span>Second part: who said it</span><select id="w2">${opts(l.k)}</select></label><label class="f"><span>Second part: what they said</span><textarea id="t2" rows="3"></textarea></label></div>
+   <p class="tiny mu" id="splitHint" style="margin:0">Two people in one line? Put the cursor where the second one starts, then press Split.</p>
+   <div class="row" style="justify-content:space-between"><button class="btn small" id="split" type="button">Split at the cursor</button><span class="row"><button class="btn" data-x>Cancel</button><button class="btn pri" id="ok">Save</button></span></div>`, (mm, close) => {
+    const t = $('#t', mm);
+    $('#split', mm).onclick = () => {
+      const c = t.selectionStart, v = t.value;
+      if (!(c > 0 && c < v.trimEnd().length)) return toast('Put the cursor inside the text, where the second speaker starts.');
+      $('#t2', mm).value = v.slice(c).trim(); t.value = v.slice(0, c).trim();
+      $('#part2', mm).hidden = false; $('#split', mm).hidden = true; $('#splitHint', mm).hidden = true; $('#w2', mm).focus();
     };
+    $('#ok', mm).onclick = () => close({k: $('#w', mm).value, t: t.value.trim(), run: !!$('#run', mm)?.checked, k2: $('#part2', mm).hidden ? null : $('#w2', mm).value, t2: $('#t2', mm).value.trim()});
   });
+  if (!res) return;
+  const key = x => `${x.s}|${x.k}|${x.t}`, me = key(l), text = res.t || l.t;
+  const runKeys = new Set(res.run ? lines.slice(i + 1, i + 1 + run).map(key) : []);
+  const moved = []; // each line as it was, with the speaker it now has
+  await rewriteLines(s.id, ls => ls.flatMap(x => {
+    const kx = key(x);
+    if (kx === me) {
+      if (res.k2 && res.t2) {
+        const e = +x.e || +x.s, frac = Math.min(.95, Math.max(.05, text.length / (text.length + res.t2.length))), mid = +((+x.s) + (e - x.s) * frac).toFixed(2);
+        moved.push({...x, t: text, e: mid, to: res.k}, {...x, s: mid, t: res.t2, to: res.k2});
+        return [{...x, k: res.k, t: text, e: mid}, {...x, k: res.k2, t: res.t2, s: mid}];
+      }
+      moved.push({...x, t: text, to: res.k}); return [{...x, k: res.k, t: text}];
+    }
+    if (runKeys.has(kx)) { moved.push({...x, to: res.k}); return [{...x, k: res.k}]; }
+    return [x];
+  }));
+  await afterLineFix(s, moved, m);
+  const n = moved.filter(x => x.k !== x.to).length;
+  toast(res.k2 ? 'Split into two lines.' : n > 1 ? `${n} lines now go to ${spk(m, res.k).name}.` : 'Line saved.');
+  render();
+}
+async function afterLineFix(s, moved, m) { // talk time, the ribbon, and quotes in the recap and lore changes follow the transcript
+  const ls = await loadLines(s.id), up = {};
+  if (s.speakers?.length) {
+    const talk = {}, turns = {}; for (const l of ls) { talk[l.k] = (talk[l.k] || 0) + Math.max(0, (+l.e || +l.s) - l.s); turns[l.k] = (turns[l.k] || 0) + 1; }
+    up.speakers = s.speakers.map(sp => ({...sp, talk: +(talk[sp.key] || 0).toFixed(1), turns: turns[sp.key] || 0}));
+    up.ribbon = ribbonOf(ls, s.speakers.map(x => x.key), s.duration);
+  }
+  const name = k => spk(m, k).name;
+  const hit = (at, q) => moved.find(x => { const a = secs(at); if (x.k === x.to || a < x.s - 2 || a > (+x.e || x.s) + 2) return false; const A = norm(x.t), B = norm(q || ''); return !B || A.includes(B.slice(0, 40)) || B.includes(A.slice(0, 40)); });
+  if (s.recap?.highlights?.length) {
+    let ch = false; const hl = s.recap.highlights.map(h => { const x = hit(h.at, h.text); if (!x) return h; ch = true; return {...h, speaker: name(x.to)}; });
+    if (ch) up.recap = {...s.recap, highlights: hl};
+  }
+  if (Object.keys(up).length) { await patch(`${P.sessions(S.cid)}/${s.id}`, up); upsert('sessions', {...sess(s.id), ...up}); }
+  for (const c of S.changes.filter(c => c.sid === s.id && c.quote)) { const x = hit(c.at, c.quote); if (x) { await patch(`${P.changes(S.cid)}/${c.id}`, {speaker: name(x.to)}); upsert('changes', {...c, speaker: name(x.to)}); } }
 }
 async function replaceDialog(pre) {
   const s = sess(S.arg);
@@ -2101,7 +2213,7 @@ document.addEventListener('input', e => {
   if (t.id === 'cq') { S.cf.q = t.value; clearTimeout(S.cqT); S.cqT = setTimeout(() => render(true), 250); return; }
   if (t.id === 'askQ') { S.askDraft = t.value; return; }
   if (t.id === 'nq') { S.nf.q = t.value; clearTimeout(S.nqT); S.nqT = setTimeout(() => render(true), 250); return; }
-  if (['meSel', 'shareTr', 'notesIn', 'vaultDir'].includes(t.id)) return;
+  if (['meSel', 'shareTr', 'notesIn', 'vaultDir', 'vaultSess'].includes(t.id)) return;
   if (t.matches('input,textarea,select')) S.dirty = true; // an unsaved edit: snapshots wait until it is saved or left
 });
 document.addEventListener('change', async e => {
@@ -2120,6 +2232,7 @@ document.addEventListener('change', async e => {
   }
   if (t.id === 'restore' && t.files[0]) return restore(t.files[0]);
   if (t.id === 'meSel') return setMe(t.value);
+  if (t.id === 'vaultSess') { const vault = {...S.camp.vault, sessions: t.checked}; S.camp = {...S.camp, vault}; upsert('camps', S.camp); await patch(P.camp(S.cid), {vault}); if (t.checked) syncVault({review: false}); return; }
   if (t.id === 'vaultDir' && t.files.length) { const fs = [...t.files]; t.value = ''; return importVaultFiles(fs); }
   if (t.id === 'notesIn' && t.files.length) { const fs = [...t.files]; t.value = ''; return importNoteFiles(fs); }
   if (t.id === 'known') { $$('[data-ifknown]', t.form).forEach(x => x.hidden = !t.checked); $$('[data-ifhidden]', t.form).forEach(x => x.hidden = t.checked); return; }

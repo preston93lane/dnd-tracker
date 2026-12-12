@@ -547,7 +547,7 @@ async function applyChange(id, over = {}) {
   if (!await save(`${P.ents(S.cid)}/${e.id}`, e)) return false;
   upsert('ents', e);
   const done = {...c, state: 'applied', entityId: e.id, made: created, before, appliedAt: Date.now()};
-  upsert('changes', done); render();
+  upsert('changes', done); render(); vaultSoon();
   return save(`${P.changes(S.cid)}/${c.id}`, done);
 }
 async function undoChange(id) {
@@ -816,6 +816,7 @@ async function boot() {
     clearTimeout(slowT); S.slow = false;
     window.claude.use('sample').then(s => { S.sample = s; s?.limits?.().then(l => { S.tools = !!l?.tools; }).catch(() => {}); render(); }).catch(() => {});
     window.claude.use('downloads').then(d => { S.dl = d; }).catch(() => {});
+    window.claude.use('desktop').then(setupDesktop).catch(() => {});
   }
   if (!db) { db = MemDB(); S.mem = true; $('#previewNote').hidden = false; }
   S.db = db;
@@ -866,7 +867,7 @@ function openCamp(cid) {
     S[key] = snap.docs.map(d => ({id: d.id, ...d.data()})).sort(sort);
     if (!snap.metadata?.fromCache || snap.docs.length) S.ready[key] = true;
     if (!snap.metadata?.fromCache) S.fresh[key] = true;
-    queueSync(); render();
+    queueSync(); if (key === 'ents') vaultAuto(); render();
   }, e => { S.ready[key] = true; toast(`Could not load ${label[key]} (${e.code}).`); render(); }));
   sub('players', P.players(cid), (a, b) => (b.role === 'dm') - (a.role === 'dm') || (a.created || 0) - (b.created || 0));
   sub('ents', P.ents(cid), (a, b) => String(a.name || '').localeCompare(String(b.name || '')));
@@ -1125,6 +1126,7 @@ function entryEditor(e) {
   return `<form class="card" id="entryForm" data-id="${esc(e.id)}" style="display:grid;gap:12px">
    <div class="row" style="justify-content:space-between"><span class="tag">${esc(TYPE1[e.type] || e.type)}${isK ? '' : ` · ${EYE_OFF} hidden from players`}</span><span class="tiny mu">${e.firstSeen && sess(e.firstSeen) ? `First seen in session ${esc(sess(e.firstSeen).no)}` : ''}</span></div>
    <input name="name" class="ttl" value="${esc(e.name)}" aria-label="Name" required>
+   ${e.vault ? `<p class="tiny mu" style="margin:0">From your vault: <code>${esc(e.vault.path)}</code>. Its summary, notes and spoilers come from that note; change them in Obsidian.${S.fs ? ' <button type="button" class="linkbtn" data-a="vaultOpen">Open the note</button>' : ''}</p>` : ''}
    <div class="grid2"><label class="f"><span>Type</span><select name="type">${Object.keys(TYPE1).map(t => `<option value="${t}"${t === e.type ? ' selected' : ''}>${TYPE1[t]}</option>`).join('')}</select></label>
    <label class="f"><span>Status</span><select name="status">${[...new Set([...statuses(e.type), e.status].filter(Boolean))].map(x => `<option${x === e.status ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></label>
    ${['npc', 'faction', 'creature', 'pc'].includes(e.type) ? `<label class="f"><span>Attitude toward the party</span><select name="attitude"><option value="">—</option>${ATT.map(a => `<option${a === e.attitude ? ' selected' : ''}>${a}</option>`).join('')}</select></label>` : ''}
@@ -1208,6 +1210,7 @@ function viewTable() {
     <label class="f"><span>Recap tone</span><input name="tone" value="${esc(c.tone || '')}" placeholder="vivid and faithful, like a good fantasy novel"></label>
     <label class="f"><span>How hard Claude thinks</span><select name="depth"><option value="">Standard (faster, uses less of your plan)</option><option value="deep"${c.depth === 'deep' ? ' selected' : ''}>Deeper (most capable model, slower)</option></select></label>
     <div class="row end"><button class="btn pri">Save</button></div></form>
+   ${vaultCard()}
    ${shareCard()}
    <section class="card"><div class="row" style="justify-content:space-between"><h2>Players</h2><button class="btn small" data-a="addPlayer">Add player</button></div>
     <div class="list" style="margin-top:12px">${S.players.map(p => `<div class="row" style="justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:10px"><span class="row" style="gap:10px"><i class="dot" style="background:${pig(p.color)};width:16px;height:16px"></i><span><b>${esc(p.name)}</b>${p.role === 'dm' ? ' · DM' : p.character ? ` · ${esc(p.character)}` : ''}<br><span class="tiny mu">${p.voice?.embedding ? `Voice known from ${esc(p.voice.n)} session${p.voice.n === 1 ? '' : 's'}` : 'Voice not learned yet'}</span></span></span><button class="btn small" data-editp="${esc(p.id)}">Edit</button></div>`).join('') || '<p class="mu">No players yet.</p>'}</div></section>
@@ -1244,6 +1247,302 @@ function shareCard() {
     <li>They sign in with their own Claude account. Anything they ask Claude runs on their own plan, not yours.</li>
     <li>Invite them as <b>Viewers</b>: they can read everything shared and keep notes in their own browser.</li>
     <li>A player you invite as an <b>Editor</b> gets notes that follow them to every device, but Editors can also change this page itself, which could expose your secrets. Make someone an Editor only if you would trust them with your notes.</li></ol></details></section>`;
+}
+
+/* ======================================================================= the DM's Obsidian vault */
+// The vault is the DM's own lore. Each note becomes a codex entry (or links to the one a session made): its name
+// from the file, its type from frontmatter, tags or folder, aliases from frontmatter, the summary from its first
+// paragraph, the rest as DM notes, and spoilers from > [!spoiler] callouts. Vault entries stay hidden from players
+// until they come up at the table, so the players' codex is still only what was said in sessions. In the desktop
+// app the link runs both ways: changed notes are read again, and each note gets a "From the table" block at its
+// end, between markers, with what the sessions changed. Nothing else in a note is ever written.
+const V = {install: 'unavailable', busy: false, state: '', auto: {}, t: 0, newNotes: []};
+const BLOCK_RX = /\n*<!-- session-scribe:start[^>]*-->[\s\S]*?<!-- session-scribe:end -->\n*/g;
+const SKIP_RX = /(^|\/)(\.[^/]*|templates?|_templates?|attachments?|assets|images?|excalidraw|sessions?|session[ _-]?(notes|logs?)|recaps?|transcripts?|journals?|daily[ _-]?notes)(\/|$)/i;
+const TYPE_WORDS = {pc: /^(pcs?|player[ _-]?characters?|party|players?|adventurers?|heroes)$/i, npc: /^(npcs?|people|persons?|characters?|nobles?|villains?|allies|contacts|figures|personas?)$/i,
+  location: /^(locations?|places?|cities|city|towns?|villages?|regions?|geography|dungeons?|settlements?|buildings?|landmarks?|realms?|kingdoms?|planes?)$/i,
+  faction: /^(factions?|organi[sz]ations?|guilds?|groups?|houses?|families|family|religions?|gods?|deities|pantheons?|cults?|orders?)$/i,
+  item: /^(items?|loot|treasures?|magic[ _-]?items?|artifacts?|equipment|weapons?|relics?)$/i, quest: /^(quests?|missions?|jobs?|hooks?|plot[ _-]?hooks?|adventures?|plots?)$/i,
+  creature: /^(monsters?|creatures?|bestiary|beasts?|enemies)$/i, lore: /^(lore|history|world|legends?|myths?|events?|concepts?|magic)$/i};
+const typeWord = w => { w = String(w || '').trim().replace(/^#/, '').split('/').pop(); for (const [t, rx] of Object.entries(TYPE_WORDS)) if (rx.test(w)) return t; return null; };
+const unq = x => String(x).trim().replace(/^["']|["']$/g, '').trim();
+const arr = x => Array.isArray(x) ? x : x ? [x] : [];
+function yamlLite(src) {
+  const out = {}; let key = null;
+  for (const line of src.split('\n')) {
+    const li = line.match(/^\s*-\s+(.*)$/);
+    if (li && key) { out[key] = [...arr(out[key]), unq(li[1])]; continue; }
+    const kv = line.match(/^([A-Za-z0-9_ -]+):\s*(.*)$/); if (!kv) continue;
+    key = kv[1].trim().toLowerCase(); const v = kv[2].trim();
+    out[key] = !v ? '' : v.startsWith('[') && v.endsWith(']') ? v.slice(1, -1).split(',').map(unq).filter(Boolean) : unq(v);
+  }
+  return out;
+}
+const plain = t => String(t || '').replace(/!\[\[[^\]]*\]\]/g, '').replace(/\[\[([^\]|#]*)(#[^\]|]*)?\|([^\]]*)\]\]/g, '$3').replace(/\[\[([^\]|#]*)(#[^\]]*)?\]\]/g, '$1')
+  .replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<[^>]+>/g, '').replace(/(\*\*|__|~~|==|`)/g, '').replace(/(^|\s)[*_](\S[^*_]*\S|\S)[*_](?=\s|$|[.,;:!?])/g, '$1$2').replace(/\s+/g, ' ').trim();
+function parseNote(rel, text, mtime) {
+  text = String(text).replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+  let fm = {}, body = text;
+  const m = text.match(/^---\n([\s\S]*?)\n---[ \t]*(\n|$)/);
+  if (m) { fm = yamlLite(m[1]); body = text.slice(m[0].length); }
+  body = body.replace(BLOCK_RX, '\n');
+  const name = rel.split('/').pop().replace(/\.md$/i, '').trim();
+  const spoilers = [];
+  body = body.replace(/^>[ \t]*\[!(spoilers?|secrets?|twists?)\][+-]?[^\n]*(\n>[^\n]*)*/gim, all => {
+    const [head, ...rest] = all.split('\n'), title = head.replace(/^>\s*\[![^\]]*\][+-]?\s*/, '').trim();
+    if (/^dm notes?$/i.test(title)) return all; // a DM-notes callout is notes, not spoilers
+    const lines = rest.map(l => l.replace(/^>\s?/, '').trim()).filter(Boolean), items = lines.filter(l => /^[-*+]\s+/.test(l)).map(l => l.replace(/^[-*+]\s+(\[.\]\s+)?/, ''));
+    const got = items.length ? items : lines.length ? [lines.join(' ')] : title && !/^(secrets?|spoilers?|twists?)$/i.test(title) ? [title] : [];
+    got.map(x => plain(x).replace(/^\(revealed[^)]*\)\s*/i, '')).filter(Boolean).forEach(x => spoilers.push(x.slice(0, 600)));
+    return '';
+  });
+  body = body.replace(/^\s*#\s+(.+)\n/, (all, h) => norm(h) === norm(name) ? '' : all).trim();
+  const tags = [...arr(fm.tags), ...arr(fm.tag), ...[...body.matchAll(/(^|\s)#([A-Za-z][\w/-]*)/g)].map(x => x[2])];
+  const folders = rel.split('/').slice(0, -1).reverse();
+  const type = typeWord(fm.type) || typeWord(fm.category) || typeWord(fm.kind) || tags.map(typeWord).find(Boolean) || folders.map(typeWord).find(Boolean) || null;
+  const paras = body.split(/\n\s*\n/).map(x => x.trim()).filter(x => x && !/^(#|>|\||!|```|---|- \[|%%)/.test(x));
+  let summary = plain(paras[0] || '');
+  if (summary.length > 600) summary = (summary.slice(0, 600).match(/^[\s\S]*[.!?](?=\s)/)?.[0] || summary.slice(0, 600) + '…');
+  const st = String(fm.status || '').toLowerCase(), att = String(fm.attitude || '').toLowerCase(), pl = String(fm.players || '').toLowerCase();
+  return {rel, mtime: +mtime || 0, name, type, aliases: [...arr(fm.aliases), ...arr(fm.alias)].map(String).filter(Boolean).slice(0, 12), summary, notes: body.slice(0, 20000), spoilers: spoilers.slice(0, 40),
+    status: st, attitude: ATT.includes(att) ? att : '', known: pl === 'known' ? true : pl === 'hidden' ? false : null};
+}
+const linkedTo = n => S.ents.find(e => e.vault?.path === n.rel);
+const sameName = (n, e) => [e.name, ...(e.aliases || [])].some(x => [n.name, ...n.aliases].some(y => norm(x) === norm(y) || (core(x).length > 3 && core(x) === core(y))));
+const nameMatch = n => S.ents.find(e => !e.vault && sameName(n, e));
+function fromNote(e, n) { // an entry as the note says it is; the table's record (history, status, what players know) stays
+  const d = e ? clone(e) : {id: 'e-' + uid(), type: n.type || 'lore', status: '', attitude: '', aliases: [], tags: [], history: [], created: Date.now()};
+  const was = d.name;
+  d.name = n.name; if (n.type && d.type !== 'pc') d.type = n.type;
+  d.aliases = [...new Set([...n.aliases, ...(d.aliases || []), ...(was && norm(was) !== norm(n.name) ? [was] : [])])].filter(x => norm(x) !== norm(d.name)).slice(0, 16);
+  d.summary = n.summary || d.summary || ''; d.notes = n.notes;
+  if (!(d.history || []).length) { if (statuses(d.type).includes(n.status)) d.status = n.status; if (n.attitude) d.attitude = n.attitude; }
+  if (!statuses(d.type).includes(d.status)) d.status = statuses(d.type)[0];
+  if (!e) d.pub = {known: n.known ?? d.type === 'pc'}; else if (n.known != null && !(d.history || []).length) d.pub = {...(d.pub || {}), known: n.known}; // once the table has met it, the sessions decide
+  const old = secretsOf(d), keep = old.filter(x => x.src !== 'vault' || x.revealed || n.spoilers.some(t => norm(t) === norm(x.text)));
+  for (const t of n.spoilers) { const o = keep.find(x => norm(x.text) === norm(t)); if (o) o.src = 'vault'; else keep.push({id: 'k-' + uid(), text: t, revealed: null, src: 'vault', created: Date.now()}); }
+  d.secrets = keep; d.vault = {path: n.rel, mtime: n.mtime}; d.updated = Date.now();
+  return d;
+}
+const putEnt = d => retry(() => D(`${P.ents(S.cid)}/${d.id}`).set(d)).then(() => { upsert('ents', d); return true; }, e => { dbErr(e); return false; });
+
+// reading the vault: in the desktop app straight from disk; elsewhere from a folder the DM picks
+const vroot = () => String(S.camp?.vault?.path || '').trim().replace(/[\\/]+$/, '');
+const vfull = rel => `${vroot()}/${rel}`;
+async function walkVault(root) {
+  const out = [], dirs = [''];
+  while (dirs.length && out.length < 3000) {
+    const d = dirs.shift(); let list;
+    try { list = await S.fs.readdir(d ? `${root}/${d}` : root); } catch (e) { if (!d) throw e; continue; }
+    for (const x of list) {
+      const rel = d ? `${d}/${x.name}` : x.name;
+      if (SKIP_RX.test(rel)) continue;
+      if (x.isDirectory && rel.split('/').length < 10) dirs.push(rel);
+      else if (x.isFile && /\.md$/i.test(x.name)) out.push(rel);
+    }
+  }
+  const files = [];
+  for (let i = 0; i < out.length; i += 16) files.push(...await Promise.all(out.slice(i, i + 16).map(async rel => { try { return {rel, mtime: (await S.fs.stat(`${root}/${rel}`)).mtimeMs}; } catch { return null; } })));
+  return files.filter(Boolean);
+}
+const fsErr = e => { const m = String(e?.message || e); return /^EPERM/.test(m) ? 'Session Scribe was not allowed to read your files. Allow it in the app’s Permissions, then try again.' : /^ENOENT/.test(m) ? 'There is no folder at that path.' : /^ENOSYS/.test(m) ? 'Reading files is turned off on this computer.' : `Could not reach the vault (${m.split(':')[0]}).`; };
+const setV = t => { V.state = t; const el = $('#vaultState'); if (el) el.textContent = t; };
+async function syncVault({review = true, quiet = false} = {}) {
+  if (!S.fs || !vroot() || S.player) return;
+  if (V.busy) { V.again = {review: review || V.again?.review, quiet: quiet && (V.again?.quiet ?? true)}; return; } // once this pass ends
+  V.busy = true; const cid = S.cid;
+  try {
+    setV('Reading your vault…');
+    const files = await walkVault(vroot()); if (S.cid !== cid) return;
+    const changed = [], fresh = [], skip = new Set(S.camp.vault?.skip || []);
+    for (const f of files) { const e = S.ents.find(x => x.vault?.path === f.rel); if (!e) { if (!skip.has(f.rel)) fresh.push(f); } else if (Math.abs((e.vault.mtime || 0) - f.mtime) > 1) changed.push({f, e}); }
+    let upd = 0;
+    for (const {f, e} of changed) { const n = parseNote(f.rel, await S.fs.readFile(vfull(f.rel), 'utf8'), f.mtime); if (await putEnt(fromNote(ent(e.id) || e, n))) upd++; }
+    // links whose note is gone keep the entry, without the link
+    const have = new Set(files.map(f => f.rel));
+    for (const e of S.ents.filter(e => e.vault && !have.has(e.vault.path))) { const d = clone(e); delete d.vault; await putEnt(d); }
+    const notes = [];
+    for (const f of fresh) notes.push(parseNote(f.rel, await S.fs.readFile(vfull(f.rel), 'utf8'), f.mtime));
+    V.newNotes = notes;
+    if (notes.length && review && !quiet) await reviewNotes(notes);
+    else if (notes.length) setV(`${notes.length} new note${notes.length === 1 ? '' : 's'} in your vault to review.`);
+    const wrote = await pushVault();
+    setV(`${S.ents.filter(e => e.vault).length} entries linked to your vault · synced ${new Date().toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}${V.newNotes.length ? ` · ${V.newNotes.length} new note${V.newNotes.length === 1 ? '' : 's'} to review` : ''}`);
+    if (!quiet && (upd || wrote)) toast(`Vault synced: ${upd} entr${upd === 1 ? 'y' : 'ies'} updated from your notes, ${wrote} note${wrote === 1 ? '' : 's'} written.`);
+  } catch (e) { setV(fsErr(e)); if (!quiet) toast(fsErr(e), 7000); }
+  finally { V.busy = false; render(); if (V.again) { const o = V.again; V.again = null; syncVault(o); } }
+}
+async function importVaultFiles(fileList) { // a picked folder: one-way, for the browser
+  const files = [...fileList].filter(f => /\.md$/i.test(f.name));
+  const notes = [];
+  for (const f of files) {
+    const rel = (f.webkitRelativePath || f.name).split('/').slice(1).join('/') || f.name;
+    if (SKIP_RX.test(rel)) continue;
+    const e = S.ents.find(x => x.vault?.path === rel);
+    if (e && Math.abs((e.vault.mtime || 0) - f.lastModified) <= 1) continue;
+    notes.push(parseNote(rel, await f.text(), f.lastModified));
+  }
+  const upd = notes.filter(linkedTo), add = notes.filter(n => !linkedTo(n));
+  for (const n of upd) await putEnt(fromNote(linkedTo(n), n));
+  if (add.length) await reviewNotes(add); else toast(upd.length ? `Updated ${upd.length} entr${upd.length === 1 ? 'y' : 'ies'} from your vault.` : 'Nothing new in that folder.');
+  render();
+}
+async function reviewNotes(notes) {
+  const rows = notes.map(n => ({n, e: nameMatch(n), type: n.type || nameMatch(n)?.type || 'lore', on: !/^(index|home|readme|moc|dashboard|todo|untitled.*|welcome)$/i.test(n.name)}));
+  const typeSel = (r, i) => `<select data-ty="${i}" aria-label="Type of ${esc(r.n.name)}">${Object.keys(TYPE1).map(t => `<option value="${t}"${t === r.type ? ' selected' : ''}>${TYPE1[t]}</option>`).join('')}</select>`;
+  const unknown = rows.filter(r => !r.n.type && !r.e).length;
+  const pick = await modal(`<h2>Bring in your vault</h2><p class="sm mu">${rows.length} note${rows.length === 1 ? '' : 's'}. Each becomes a codex entry under its own name, hidden from players until it comes up at the table. Notes that match an entry a session made link to it, and the entry takes your name for it. Spoilers come from <code>&gt; [!spoiler]</code> callouts.</p>
+   ${unknown && S.sample ? `<div class="row"><button class="btn small" id="cl">Let Claude sort the ${unknown} without a type</button><span class="tiny mu" id="clst"></span></div>` : ''}
+   <div class="vlist">${rows.map((r, i) => `<label class="vrow"><input type="checkbox" data-i="${i}"${r.on ? ' checked' : ''}><span><b>${esc(r.n.name)}</b>${r.e ? ` <span class="tag completed">links to ${esc(r.e.name)}</span>` : ''}${r.n.spoilers.length ? ` <span class="tag">${r.n.spoilers.length} spoiler${r.n.spoilers.length === 1 ? '' : 's'}</span>` : ''}<br><span class="tiny mu">${esc(r.n.rel)}</span></span>${typeSel(r, i)}</label>`).join('')}</div>
+   <div class="row end"><button class="btn" data-x>Not now</button><button class="btn pri" id="ok">Bring in checked notes</button></div>`, (mm, close) => {
+    $$('[data-ty]', mm).forEach(s => s.onchange = () => { rows[+s.dataset.ty].type = s.value; });
+    const cl = $('#cl', mm);
+    if (cl) cl.onclick = async () => {
+      cl.disabled = true; $('#clst', mm).textContent = 'Claude is reading…';
+      const todo = rows.map((r, i) => ({r, i})).filter(x => !x.r.n.type && !x.r.e);
+      try {
+        for (let k = 0; k < todo.length; k += 120) {
+          const part = todo.slice(k, k + 120);
+          const res = await S.sample.json(`Sort these notes from a tabletop campaign's Obsidian vault into codex types.\n${part.map(x => `[${x.i}] ${x.r.n.name} (${x.r.n.rel}): ${x.r.n.summary.slice(0, 200)}`).join('\n')}\n\nReply with only a JSON array: [{"i":0,"type":"pc|npc|location|faction|item|quest|creature|lore"}]`, {modelTier: 'quick'});
+          for (const x of Array.isArray(res) ? res : []) { const r = rows[+x?.i]; if (r && TYPE1[x.type]) { r.type = x.type; const s = $(`[data-ty="${+x.i}"]`, mm); if (s) s.value = x.type; } }
+        }
+        $('#clst', mm).textContent = 'Sorted. Check the types, then bring them in.';
+      } catch (e) { $('#clst', mm).textContent = claudeErr(e); cl.disabled = false; }
+    };
+    $('#ok', mm).onclick = () => close($$('input[data-i]:checked', mm).map(x => rows[+x.dataset.i]));
+  });
+  if (!pick) return;
+  if (vroot()) { // what the DM left unticked is not asked about again
+    const skip = [...new Set([...(S.camp.vault?.skip || []), ...rows.filter(r => !pick.includes(r)).map(r => r.n.rel)])].slice(-3000);
+    S.camp = {...S.camp, vault: {...S.camp.vault, skip}}; upsert('camps', S.camp); await patch(P.camp(S.cid), {vault: S.camp.vault});
+  }
+  toast(`Bringing in ${pick.length} note${pick.length === 1 ? '' : 's'}…`, 60000);
+  let n = 0;
+  for (const r of pick) { const base = r.e ? ent(r.e.id) : null, d = fromNote(base, {...r.n, type: r.type}); if (!base) d.type = r.type, d.status = statuses(r.type).includes(r.n.status) ? r.n.status : statuses(r.type)[0]; if (await putEnt(d)) n++; }
+  V.newNotes = V.newNotes.filter(x => !pick.some(r => r.n.rel === x.rel));
+  toast(`${n} entr${n === 1 ? 'y' : 'ies'} now follow${n === 1 ? 's' : ''} your vault.`); render();
+}
+
+// writing back: a block at the end of each linked note, and new notes for what the sessions found
+function tableBlock(e) {
+  const h = [...(e.history || [])].sort(byTime); if (!h.length) return '';
+  const st = [e.status && `**Status:** ${e.status}`, e.attitude && `**Attitude:** ${e.attitude}`, e.level && `**Level:** ${e.level}`, e.holder && `**Held by:** ${e.holder}`, `**Players know it:** ${known(e) ? 'yes' : 'no'}`].filter(Boolean).join(' · ');
+  return `<!-- session-scribe:start (Session Scribe writes this block; edit above it) -->\n## From the table\n${st}\n\n${h.map(x => { const s = sess(x.sid); return `- ${s ? `Session ${s.no}${s.date ? ` (${s.date})` : ''}` : x.no != null ? `Session ${x.no}` : 'Between sessions'}${x.at ? ` ${hms(x.at)}` : ''}: ${x.kind === 'reveal' ? 'Spoiler learned: ' : ''}${String(x.text).replace(/\n+/g, ' ')}${x.hidden ? ' *(hidden from players)*' : ''}`; }).join('\n')}\n<!-- session-scribe:end -->\n`;
+}
+const withBlock = (text, block) => { const base = String(text).replace(BLOCK_RX, '\n').replace(/\s+$/, ''); return block ? `${base}\n\n${block}` : base + '\n'; };
+function folderFor(type) {
+  const n = {}; for (const e of S.ents.filter(e => e.type === type && e.vault)) { const d = e.vault.path.split('/').slice(0, -1).join('/'); if (d && !d.startsWith('Session Scribe')) n[d] = (n[d] || 0) + 1; }
+  return Object.entries(n).sort((a, b) => b[1] - a[1])[0]?.[0] || `Session Scribe/${TYPES[type] || 'Lore'}`;
+}
+async function pushVault() {
+  if (!S.fs || !vroot()) return 0;
+  let wrote = 0;
+  for (const e0 of S.ents.filter(e => e.vault)) {
+    const e = ent(e0.id), block = tableBlock(e), path = vfull(e.vault.path);
+    let text; try { text = await S.fs.readFile(path, 'utf8'); } catch { continue; }
+    const next = withBlock(text, block); if (next === text || (!block && !text.includes('<!-- session-scribe:start'))) continue;
+    await S.fs.writeFile(path, next, 'utf8'); wrote++;
+    const st = await S.fs.stat(path).catch(() => null); if (st) await putEnt({...clone(ent(e.id)), vault: {...e.vault, mtime: st.mtimeMs}});
+  }
+  return wrote;
+}
+const noNote = () => S.ents.filter(e => !e.vault && e.type !== 'pc' && (e.history || []).length);
+const lookAlike = e => S.ents.find(v => v.vault && v.type === e.type && [v.name, ...(v.aliases || [])].some(x => { const a = core(x), b = core(e.name); return a && b && (a.includes(b) || b.includes(a) || lev(a, b) <= Math.max(2, Math.floor(Math.min(a.length, b.length) / 4))); }));
+async function addNotes() {
+  const rows = noNote().map(e => ({e, like: lookAlike(e), rel: `${folderFor(e.type)}/${fileSafe(e.name)}.md`}));
+  if (!rows.length) return toast('Everything from your sessions already has a note.');
+  const pick = await modal(`<h2>Add session finds to your vault</h2><p class="sm mu">A new note for each one you tick, with what the sessions said about it. Untick anything that is really one of your notes under another name, and use <b>Match</b> for those instead.</p>
+   <div class="vlist">${rows.map((r, i) => `<label class="vrow"><input type="checkbox" data-i="${i}"${r.like ? '' : ' checked'}><span><b>${esc(r.e.name)}</b>${r.like ? ` <span class="tag">maybe your “${esc(r.like.name)}”</span>` : ''}<br><span class="tiny mu">${esc(r.rel)}</span></span><span class="tiny mu">${esc(TYPE1[r.e.type])}</span></label>`).join('')}</div>
+   <div class="row end"><button class="btn" data-x>Cancel</button><button class="btn pri" id="ok">Add notes</button></div>`, (mm, close) => {
+    $('#ok', mm).onclick = () => close($$('input[data-i]:checked', mm).map(x => rows[+x.dataset.i]));
+  });
+  if (!pick?.length) return;
+  let n = 0;
+  try {
+    for (const r of pick) {
+      const e = ent(r.e.id), path = vfull(r.rel); if (!e || e.vault) continue;
+      if (await S.fs.exists(path)) { // a note by that name already: link to it, never overwrite it
+        const st = await S.fs.stat(path); await putEnt(fromNote(e, parseNote(r.rel, await S.fs.readFile(path, 'utf8'), st.mtimeMs))); continue;
+      }
+      await S.fs.mkdir(vfull(r.rel.split('/').slice(0, -1).join('/')), {recursive: true});
+      const fm = `---\ntype: ${e.type}\n${(e.aliases || []).length ? `aliases: [${e.aliases.map(a => JSON.stringify(a)).join(', ')}]\n` : ''}tags: [session-scribe]\n---\n`;
+      await S.fs.writeFile(path, `${fm}${e.summary || ''}\n\n${tableBlock(e)}`, 'utf8'); n++;
+      const st = await S.fs.stat(path); await putEnt({...clone(e), vault: {path: r.rel, mtime: st.mtimeMs}});
+    }
+  } catch (err) { toast(fsErr(err), 7000); }
+  toast(`Added ${n} note${n === 1 ? '' : 's'} to your vault.`); render();
+}
+const vaultSoon = () => { if (!S.fs || !vroot() || S.player) return; clearTimeout(V.t); V.t = setTimeout(() => syncVault({review: false, quiet: true}), 2500); };
+async function vaultAuto() { // once per campaign open, when the app may already read files
+  if (!S.fs || !vroot() || V.auto[S.cid] || !S.fresh.ents || S.player) return;
+  V.auto[S.cid] = true;
+  const st = await S.desk?.permissions?.state('full-access').catch(() => 'unavailable');
+  if (st === 'granted') syncVault({review: false, quiet: true}); else setV('Press Sync now to connect your vault.');
+}
+async function matchVault(btn) {
+  const loose = S.ents.filter(e => !e.vault && e.type !== 'pc' && (e.history || []).length), mine = S.ents.filter(e => e.vault);
+  if (!loose.length || !mine.length) return toast('Nothing to match: every entry from your sessions is already linked to a note.');
+  btn.disabled = true; btn.textContent = 'Claude is comparing…';
+  let pairs = [];
+  try {
+    const vaultList = mine.map(e => `[${e.id}] ${e.name} (${e.type})${(e.aliases || []).length ? ` aka ${e.aliases.join(', ')}` : ''}: ${String(e.summary || '').slice(0, 160)}`).join('\n').slice(0, 150000);
+    const r = await S.sample.json(`A DM's codex has entries that Claude made from session transcripts (speech-to-text, so names can be misheard, and unnamed things got descriptive names) and entries from the DM's own notes. Pair each session entry with the note it is about, when you are fairly sure.\n\nSESSION ENTRIES\n${loose.map(e => `[${e.id}] ${e.name} (${e.type}): ${String(e.summary || e.history?.[0]?.text || '').slice(0, 240)}`).join('\n')}\n\nTHE DM'S NOTES\n${vaultList}\n\nReply with only a JSON array: [{"session":"id","note":"id","confidence":0.8,"why":"short reason"}]. Leave out session entries with no matching note.`, {modelTier: 'default'});
+    pairs = (Array.isArray(r) ? r : []).filter(x => ent(x?.session) && ent(x?.note)?.vault && !ent(x.session).vault && (+x.confidence || 0) >= .5);
+  } catch (e) { toast(claudeErr(e)); }
+  btn.disabled = false; btn.textContent = 'Match session entries to your notes';
+  if (!pairs.length) return toast('Claude found no session entries that match your notes.');
+  const pick = await modal(`<h2>Same thing, two entries</h2><p class="sm mu">Each session entry you tick folds into your note's entry: its history moves over, and its name becomes an alias so later sessions land in the right place.</p>
+   <div class="vlist">${pairs.map((x, i) => `<label class="vrow"><input type="checkbox" data-i="${i}"${+x.confidence >= .7 ? ' checked' : ''}><span><b>${esc(ent(x.session).name)}</b> → <b>${esc(ent(x.note).name)}</b><br><span class="tiny mu">${esc(x.why || '')}</span></span><span class="tiny mu">${Math.round(+x.confidence * 100)}%</span></label>`).join('')}</div>
+   <div class="row end"><button class="btn" data-x>Cancel</button><button class="btn pri" id="ok">Merge ticked</button></div>`, (mm, close) => {
+    $('#ok', mm).onclick = () => close($$('input[data-i]:checked', mm).map(x => pairs[+x.dataset.i]));
+  });
+  if (!pick) return;
+  let n = 0; for (const x of pick) if (await mergeInto(x.session, x.note)) n++;
+  toast(`Merged ${n} entr${n === 1 ? 'y' : 'ies'} into your notes.`); render(); vaultSoon();
+}
+function vaultCard() {
+  const v = S.camp.vault || {}, linked = S.ents.filter(e => e.vault).length, loose = S.ents.filter(e => !e.vault && e.type !== 'pc' && (e.history || []).length).length;
+  const match = linked && loose && S.sample ? `<button class="btn" data-a="vaultMatch">Match session entries to your notes</button>` : '';
+  if (S.fs) return `<section class="card" style="display:grid;gap:12px"><h2>Your Obsidian vault</h2>
+   <p class="sm" style="margin:0">Each note becomes a codex entry under your name for it, hidden from players until it comes up at the table. After each session, what happened is written into a <b>From the table</b> section at the end of the note. Nothing else in your notes is changed.</p>
+   <form id="vaultForm" style="display:grid;gap:10px"><label class="f"><span>Vault folder</span><input name="path" value="${esc(v.path || '')}" placeholder="~/Documents/My Vault" autocomplete="off"></label>
+    <div class="row">${v.path ? '<button class="btn pri" type="button" data-a="vaultSync">Sync now</button>' : ''}<button class="btn${v.path ? '' : ' pri'}">${v.path ? 'Save folder' : 'Connect'}</button>${match}${v.path && loose ? `<button class="btn" type="button" data-a="vaultAdd">Add ${loose} session find${loose === 1 ? '' : 's'} as notes…</button>` : ''}</div></form>
+   <p class="tiny mu" id="vaultState" style="margin:0">${esc(V.state || (linked ? `${linked} entries linked to your vault.` : ''))}</p>
+   ${(v.skip || []).length ? `<p class="tiny mu" style="margin:0">${v.skip.length} note${v.skip.length === 1 ? '' : 's'} left out. <button class="linkbtn" data-a="vaultUnskip">Ask about ${v.skip.length === 1 ? 'it' : 'them'} again</button></p>` : ''}
+   ${V.newNotes.length ? `<div class="notice"><span>${V.newNotes.length} new note${V.newNotes.length === 1 ? '' : 's'} in your vault.</span><button class="btn pri" data-a="vaultReview">Review</button></div>` : ''}</section>`;
+  return `<section class="card" style="display:grid;gap:12px"><h2>Your Obsidian vault</h2>
+   <p class="sm" style="margin:0">Bring your notes in, so sessions add to your lore instead of starting from scratch. Each note becomes a codex entry under your name for it, hidden from players until it comes up at the table. Pick the vault folder again whenever you want changed notes read again.</p>
+   <div class="row"><label class="btn pri">Import from your vault folder<input type="file" id="vaultDir" webkitdirectory multiple hidden></label>${match}</div>
+   <p class="tiny mu" style="margin:0">${linked ? `${linked} entries come from your vault. ` : ''}To keep codex and vault in step both ways, with each session written into your notes, ${V.install === 'available' ? '<button class="linkbtn" data-a="install">install Session Scribe as a desktop app</button>' : 'install Session Scribe as a desktop app from the Claude desktop app'}.</p></section>`;
+}
+
+/* ======================================================================= desktop app */
+function drawIcon() {
+  const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
+  g.fillStyle = '#1c3787'; g.beginPath(); if (g.roundRect) g.roundRect(8, 8, 240, 240, 54); else g.rect(8, 8, 240, 240); g.fill();
+  g.setTransform(6.4, 0, 0, 6.4, 128 - 16 * 6.4, 128 - 16.5 * 6.4);
+  g.fillStyle = '#f4f2ec'; g.fill(new Path2D('M7 4h14l4 4v20H7z')); g.fillStyle = '#c9d3f5'; g.fill(new Path2D('M21 4v4h4z'));
+  g.strokeStyle = '#1c3787'; g.lineWidth = 2; g.lineCap = 'round'; g.stroke(new Path2D('M11 12h10M11 16h10M11 20h6'));
+  g.fillStyle = '#e2492f'; g.beginPath(); g.arc(22, 24, 5, 0, Math.PI * 2); g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.6; g.stroke(new Path2D('M20 24h4'));
+  return c.toDataURL('image/png');
+}
+async function setupDesktop(d) {
+  S.desk = d || null;
+  if (d?.fs) { S.fs = d.fs; d.app?.dock?.setIcon(drawIcon()).catch(() => {}); vaultAuto(); }
+  else if (d?.install) V.install = await d.install.state().catch(() => 'unavailable');
+  paintInstall(); render();
+}
+function paintInstall() {
+  const b = $('#install'); if (!b) return;
+  const open = V.install === 'installed' && S.desk?.install?.open;
+  b.hidden = S.player || !(V.install === 'available' || open); b.textContent = open ? 'Open the app' : 'Install as app';
+}
+async function installApp() {
+  const i = S.desk?.install; if (!i) return;
+  const r = await (V.install === 'installed' && i.open ? i.open() : i.request()).catch(() => 'failed');
+  if (r === 'installed') { V.install = 'installed'; toast('Installed. Open Session Scribe from your apps.'); }
+  else if (r === 'failed' || r === 'unavailable') toast('Install it from the artifact’s menu in the Claude desktop app.');
+  paintInstall(); render();
 }
 
 /* ======================================================================= dialogs */
@@ -1706,19 +2005,40 @@ document.addEventListener('click', async e => {
     case 'notesMd': return N.list.length ? offer(`${fileSafe(S.camp.name)} - my notes.md`, notesMarkdown(), 'text/markdown') : toast('You have no notes yet.');
     case 'moveNotes': t.disabled = true; return moveLocalNotes();
     case 'journal': return journal(S.arg, t);
+    case 'install': return installApp();
+    case 'vaultSync': return syncVault();
+    case 'vaultReview': return reviewNotes(V.newNotes);
+    case 'vaultMatch': return matchVault(t);
+    case 'vaultAdd': return addNotes();
+    case 'vaultUnskip': S.camp = {...S.camp, vault: {...S.camp.vault, skip: []}}; upsert('camps', S.camp); await patch(P.camp(S.cid), {vault: S.camp.vault}); return syncVault();
+    case 'vaultOpen': { const e = ent(fid()); if (e?.vault && S.desk?.shell) S.desk.shell.openPath(vfull(e.vault.path)).catch(err => toast(fsErr(err))); return; }
   }
 });
+async function mergeInto(aId, bId) { // a's history, names and spoilers move to b; a goes
+  const a = ent(aId), b = clone(ent(bId)); if (!a || !b || a.id === b.id) return false;
+  const hadHist = (b.history || []).length;
+  b.aliases = [...new Set([...(b.aliases || []), a.name, ...(a.aliases || [])])].filter(x => norm(x) !== norm(b.name)).slice(0, 16);
+  b.history = [...(b.history || []), ...(a.history || [])];
+  if (!b.vault) b.notes = [b.notes, a.notes].filter(Boolean).join('\n\n');
+  b.summary = b.summary || a.summary;
+  if (!hadHist) for (const k of ['status', 'attitude', 'level', 'holder']) if (a[k]) b[k] = a[k]; // what the table settled is newer than prep
+  b.relations = [...new Set([...(b.relations || []), ...(a.relations || [])])];
+  const fs = [a.firstSeen, b.firstSeen].filter(Boolean).map(sess).filter(Boolean).sort((x, y) => (+x.no || 0) - (+y.no || 0));
+  if (fs.length) b.firstSeen = fs[0].id;
+  b.lastSeen = b.lastSeen || a.lastSeen;
+  b.pub = {...(a.pub || {}), ...(b.pub || {}), known: known(a) || known(b), summary: b.pub?.summary || a.pub?.summary || ''};
+  b.secrets = [...secretsOf(b), ...secretsOf(a).filter(x => !secretsOf(b).some(y => norm(y.text) === norm(x.text)))];
+  b.updated = Date.now();
+  if (!await save(`${P.ents(S.cid)}/${b.id}`, b)) return false;
+  upsert('ents', b);
+  for (const c of S.changes.filter(c => c.entityId === a.id)) await save(`${P.changes(S.cid)}/${c.id}`, {...c, entityId: b.id});
+  await del(`${P.ents(S.cid)}/${a.id}`); drop('ents', a.id);
+  return true;
+}
 async function mergeEntry(id) {
   const a = ent(id);
   await modal(`<h2>Merge “${esc(a.name)}” into…</h2><p class="sm mu">Use this when the same person or place got two entries. History, aliases and notes move to the one you pick.</p><select id="to">${S.ents.filter(e => e.id !== id).map(e => `<option value="${esc(e.id)}">${esc(e.name)} (${esc(TYPE1[e.type])})</option>`).join('')}</select><div class="row end"><button class="btn" data-x>Cancel</button><button class="btn pri" id="ok">Merge</button></div>`, (mm, close) => {
-    $('#ok', mm).onclick = async () => {
-      const b = clone(ent($('#to', mm).value)); close(true);
-      b.aliases = [...new Set([...(b.aliases || []), a.name, ...(a.aliases || [])])].filter(x => norm(x) !== norm(b.name));
-      b.history = [...(b.history || []), ...(a.history || [])]; b.notes = [b.notes, a.notes].filter(Boolean).join('\n\n'); b.summary = b.summary || a.summary; b.updated = Date.now();
-      await save(`${P.ents(S.cid)}/${b.id}`, b);
-      for (const c of S.changes.filter(c => c.entityId === a.id)) await save(`${P.changes(S.cid)}/${c.id}`, {...c, entityId: b.id});
-      await del(`${P.ents(S.cid)}/${a.id}`); location.hash = 'entry-' + b.id;
-    };
+    $('#ok', mm).onclick = async () => { const to = $('#to', mm).value; close(true); if (await mergeInto(a.id, to)) location.hash = 'entry-' + to; };
   });
 }
 async function summarizeEntry(id, btn) {
@@ -1756,6 +2076,15 @@ document.addEventListener('submit', async e => {
     await patch(P.camp(S.cid), d); render(); return toast('Saved.');
   }
   if (f.id === 'askForm') { const q = str('q'); S.askDraft = ''; return ask(q); }
+  if (f.id === 'vaultForm') {
+    const path = str('path').replace(/[\\/]+$/, ''); S.dirty = false;
+    if (!path) return toast('Type the path of your vault folder, like ~/Documents/My Vault.');
+    const first = path !== S.camp.vault?.path;
+    const vault = first ? {path} : {...S.camp.vault, path};
+    S.camp = {...S.camp, vault}; upsert('camps', S.camp); await patch(P.camp(S.cid), {vault});
+    if (first) { V.newNotes = []; return syncVault(); }
+    render(); return toast('Saved.');
+  }
   if (f.id === 'entryForm') { await saveEntryForm(f); return render(); }
   if (f.id === 'quickNote') {
     const body = str('body'), b = f.querySelector('button'); if (!body) return;
@@ -1772,7 +2101,7 @@ document.addEventListener('input', e => {
   if (t.id === 'cq') { S.cf.q = t.value; clearTimeout(S.cqT); S.cqT = setTimeout(() => render(true), 250); return; }
   if (t.id === 'askQ') { S.askDraft = t.value; return; }
   if (t.id === 'nq') { S.nf.q = t.value; clearTimeout(S.nqT); S.nqT = setTimeout(() => render(true), 250); return; }
-  if (['meSel', 'shareTr', 'notesIn'].includes(t.id)) return;
+  if (['meSel', 'shareTr', 'notesIn', 'vaultDir'].includes(t.id)) return;
   if (t.matches('input,textarea,select')) S.dirty = true; // an unsaved edit: snapshots wait until it is saved or left
 });
 document.addEventListener('change', async e => {
@@ -1791,6 +2120,7 @@ document.addEventListener('change', async e => {
   }
   if (t.id === 'restore' && t.files[0]) return restore(t.files[0]);
   if (t.id === 'meSel') return setMe(t.value);
+  if (t.id === 'vaultDir' && t.files.length) { const fs = [...t.files]; t.value = ''; return importVaultFiles(fs); }
   if (t.id === 'notesIn' && t.files.length) { const fs = [...t.files]; t.value = ''; return importNoteFiles(fs); }
   if (t.id === 'known') { $$('[data-ifknown]', t.form).forEach(x => x.hidden = !t.checked); $$('[data-ifhidden]', t.form).forEach(x => x.hidden = t.checked); return; }
   if (t.id === 'shareTr' && shareOn()) {

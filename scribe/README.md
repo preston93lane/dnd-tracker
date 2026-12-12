@@ -68,17 +68,59 @@ recording ──► pipeline (local, free) ──► transcript.json ──► a
   - **Lore changes.**
   - **Insights**: talk time, how the session's time was spent, and scenes.
 - **Codex**: characters, NPCs, places, factions, items, quests and lore. Each entry keeps a
-  history linking back to the session and moment it came from. **Import notes with Claude**
-  turns existing notes (an Obsidian vault, any text) into entries.
+  history linking back to the session and moment it came from. Your Obsidian vault can feed
+  it (see below), and **Import notes with Claude** turns any other text into entries.
 - **Lore changes**: everything waiting for your nod, and recently applied changes with undo.
 - **Ask**: questions about the campaign, answered from the codex, recaps and transcripts, with
   session references.
 - **Table**: players and their voiceprints, campaign settings, and how deeply Claude thinks.
   Exports: an Obsidian vault (.zip), a full backup (.json), and voices.json for the pipeline.
 
-Everything lives in the artifact's database, under `campaigns/<id>/…`. A sample campaign,
-"Sample: The Shattered Crown", came from the pipeline's test run. Delete it from its Table
-page when you no longer want it.
+Everything lives in the artifact's database, under `campaigns/<id>/…`. (The sample campaign
+from the pipeline's test run has been deleted. To delete any campaign, use **Delete campaign**
+on its Table page.)
+
+## Open it as an app on your laptop
+
+Session Scribe is a Claude artifact, so it can be installed as a desktop app. It gets its own
+window, dock icon and app-menu entry, and it can read your Obsidian vault on disk. Install it
+from the artifact's menu in the Claude desktop app, or with **Install as app** in the page's
+header. Nothing moves: it is the same page, database and sharing. Claude still runs on your
+plan, and it is still free.
+
+Reading your files needs the app's full-access permission. Claude allows that only for an
+artifact that nobody outside your organization has written to, so invite players as Viewers,
+not Editors.
+
+## Your Obsidian vault
+
+Connect your vault on the Table page, so sessions build on your lore instead of starting from
+scratch.
+
+- **Import**: each note becomes a codex entry under your name for it. Its type comes from
+  frontmatter (`type:`), a tag or its folder (People, Places, Factions…), and Claude can sort
+  the rest. Aliases come from `aliases:`. The summary is the first paragraph, and the rest of
+  the note is kept as DM notes. Lines in a `> [!spoiler]` (or `> [!secret]`) callout become
+  spoilers. Templates, `.obsidian`, attachments and session-note folders are skipped. Notes you
+  leave unticked are not asked about again.
+- **Players**: imported entries stay hidden from players until they come up at the table, so
+  the players' codex is still only what was said in sessions. Frontmatter `players: known`
+  shows one from the start.
+- **Linking**: a note links to the entry a session made when a name or alias matches. Then the
+  entry takes your name for it, and the session's name becomes an alias. For misheard names
+  ("Serapine"), **Match session entries to your notes** asks Claude to pair them, and you
+  confirm each pair before the entries are merged.
+- **Your vault leads**: when a linked note changes, its name, type, aliases, summary, notes and
+  spoilers are read again. What the table settled (history, status, attitude, revealed
+  spoilers) stays.
+- **The table writes back** (desktop app only): each linked note gets a **From the table**
+  section at its end, between `<!-- session-scribe:start -->` and
+  `<!-- session-scribe:end -->` markers. It holds status, attitude and a line for each session
+  moment. Nothing else in your notes is ever written. **Add session finds as notes** creates
+  notes for new people and places, but only the ones you tick. They go in your folder for
+  that type, or `Session Scribe/<Type>/`.
+- **When**: the app syncs when it opens and after you apply lore changes. **Sync now** does it
+  on demand. In a browser tab you can still import by picking the vault folder, one way only.
 
 ## Sharing with players, without spoilers
 

@@ -78,9 +78,12 @@ Do these first, while it is just one table:
 3. Player view: done. A spoiler-free party copy behind database rules, player Ask, private notes
    and journal entries (see the README). Next: notes that sync for Viewers too, which needs the
    platform to let Viewers write their own space.
-4. Codex views: a timeline, a quest log, and character arcs. The data is already in each
+4. Vault sync: done. Notes import as entries, changed notes are read again, and each linked
+   note gets a "From the table" block (desktop app). Next: write the block on a schedule from
+   Claude Code too, for DMs who stay in the browser.
+5. Codex views: a timeline, a quest log, and character arcs. The data is already in each
    entry's history.
-5. Recap email drafts to players, through the Gmail connector, from Claude Code.
+6. Recap email drafts to players, through the Gmail connector, from Claude Code.
 
 Before selling it:
 

@@ -8,6 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Alegreya:wght@600;700&family=Alegreya+Sans:ital,wght@0,400;0,500;0,700;1,400&display=swap" rel="stylesheet">
+<script type="application/json" id="claude-artifacts-manifest">{"permissions": ["full-access"]}</script>
 <style>
 /* VOICE: a DM's desk after the game: calm, exact, quietly enchanted, never cute.
    IDEA: an illuminated chronicle: sessions are chapters, the codex is its index, DM callouts are sealed decrees.
@@ -182,6 +183,11 @@ details summary{cursor:pointer;color:var(--lapis)}details ol{margin:8px 0 0;padd
  .ln{grid-template-columns:58px minmax(0,1fr);gap:2px 8px}.ln .t{grid-column:1/-1}.spk{grid-template-columns:minmax(0,1fr)}.bar{grid-template-columns:90px minmax(0,1fr) 70px}
  nav.tabs{margin-left:0;width:100%}.top .wrap{gap:8px}}
 @media(prefers-reduced-motion:reduce){.ln.flash,.prog .s.go{animation:none}}
+.linkbtn{background:none;border:0;padding:0;color:var(--lapis);text-decoration:underline;cursor:pointer;font:inherit}
+.vlist{display:grid;gap:2px;max-height:50vh;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:4px;margin:12px 0}
+.vrow{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:6px 8px;border-radius:6px;cursor:pointer}.vrow:hover{background:var(--panel2)}
+.vrow input[type=checkbox]{width:auto;min-height:0;margin:0}.vrow select{width:auto;min-height:36px}
+.install.btn{background:#ffffff1f;color:var(--bandink);border-color:#ffffff40;min-height:40px}
 </style>
 </head>
 <body>
@@ -196,6 +202,7 @@ details summary{cursor:pointer;color:var(--lapis)}details ol{margin:8px 0 0;padd
   <a href="#table" data-v="table">Table</a>
   <a href="#notes" data-v="notes" hidden>My notes</a>
  </nav>
+ <button class="btn small install" id="install" data-a="install" hidden>Install as app</button>
  <claude-share></claude-share>
 </div></header>
 <div class="asplayer" id="asPlayer" hidden><span>You are seeing what your players see.</span> <button class="btn small" data-a="previewOff">Back to the DM's desk</button></div>

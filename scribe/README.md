@@ -42,12 +42,14 @@ recording ──► pipeline (local, free) ──► transcript.json ──► a
    - **Hands-free from a Google Drive folder** (Windows, with Google Drive for desktop): name each
      recording with its session number ("Session 12.m4a", or a Craig zip such as
      "session12 craig.zip") and put it in a Drive folder. Set the folder and speaker count at the
-     top of [`pipeline/watch-drive.bat`](pipeline/watch-drive.bat), then double-click it. It checks
-     the folder every minute, waits until a recording has finished syncing, and writes
+     top of [`pipeline/watch-drive.bat`](pipeline/watch-drive.bat), then run it from Task Scheduler
+     every night (or double-click it). It skips recordings still syncing (changed in the last
+     10 minutes), logs to `Session Scribe log.txt` in the folder, and writes
      `Transcripts/Session 12/transcript.json` next to it. Each recording is transcribed once (delete
      its Transcripts folder to redo it); a failure leaves `error.txt` there. Put `voices.json` in the
      folder to name known players. On other systems:
-     `python scribe/pipeline/watch.py "<folder>" --speakers 5`.
+     `python scribe/pipeline/watch.py "<folder>" --speakers 5 --once` from cron, or without
+     `--once` to keep watching.
      `voices.json` comes from the app's Table page once you have named speakers once.
      The first run downloads about 700 MB of models. A 4-hour recording needs about 4.5 GB of free memory.
    - **Already have a transcript?** Paste it into **Add a session**: "Name: line" text,

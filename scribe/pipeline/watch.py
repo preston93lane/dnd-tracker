@@ -12,8 +12,8 @@ delete its Transcripts folder to do it again. If one fails, the reason is saved 
 as error.txt, and it is tried again only when the recording changes.
 
 Examples
-  python scribe/pipeline/watch.py "G:\\My Drive\\DnD Recordings" --speakers 5
-  python scribe/pipeline/watch.py "G:\\My Drive\\DnD Recordings" --speakers 5 --once
+  python scribe/pipeline/watch.py "G:\\My Drive\\DnD Recordings" --speakers 5          # keep watching
+  python scribe/pipeline/watch.py "G:\\My Drive\\DnD Recordings" --speakers 5 --once   # check once (for a daily task)
 
 Known voices: put voices.json (exported from the app's Table page) in the watched folder or in
 the repository folder, or pass --voices. It is used when it is there.
@@ -150,8 +150,9 @@ def main() -> None:
             if session_number(rec) is None and rec not in warned:
                 warned.add(rec)
                 log(f"No session number in '{rec.name}': its transcript goes in '{out.name}'.")
-            # with --once, take files as they are; otherwise wait until they have finished syncing
-            if a.once or settled(rec, seen, a.settle):
+            # wait until a file has finished syncing: with --once, skip one that changed in the last
+            # --settle seconds (the next run takes it); otherwise watch until it stops changing
+            if (time.time() - rec.stat().st_mtime >= a.settle) if a.once else settled(rec, seen, a.settle):
                 waiting.append((rec, out))
         for rec, out in waiting:
             transcribe(rec, out, a.speakers, find_voices(root, a.voices), extra)

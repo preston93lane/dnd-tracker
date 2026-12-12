@@ -83,6 +83,26 @@ Everything lives in the artifact's database, under `campaigns/<id>/…`. (The sa
 from the pipeline's test run has been deleted. To delete any campaign, use **Delete campaign**
 on its Table page.)
 
+## Callouts that change numbers
+
+Some rulings are numbers. Say them at the table, ideally after "for the record", and Claude
+proposes each one with the recap, on the Lore changes page, for you to apply or undo:
+
+- **Favor**: "plus one favor with Clara", "minus three with the Blackstones". The score is
+  kept on the NPC's or faction's entry, from -10 to 10, with a history line for each change.
+- **The party's counts**: "the party gains 200 gold", "you spend 50 gold".
+- **Clocks**: "the ritual clock moves to 4 of 6". A clock you name at the table that isn't set
+  up yet is added when you apply the change.
+- **What the party carries**: "you find two healing potions", "Babbo drinks one". Nobody can use
+  more than the party has.
+- **Notes for next session**: "note for next session: Babbo owes the innkeeper". These are for
+  you only, on the Chronicle page, where you tick them off.
+
+The Chronicle shows the party's counts, clocks, gear and your notes. The **Tracks** card on the
+Table page renames tracks, adds new ones, sets values by hand, and chooses which tracks players
+see. Favor can also be set on each entry. Undo reverses only that one change, and **Apply all**
+goes in the order things happened. Players see only the tracks you show them, never your notes.
+
 ## Listening along
 
 Press **Listen along** on a session and pick its recording. Every timestamp gets a ▶: it

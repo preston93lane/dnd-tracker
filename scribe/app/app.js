@@ -29,7 +29,8 @@ const STATUS = {quest: ['active', 'completed', 'failed', 'abandoned'], location:
   _: ['alive', 'dead', 'missing', 'captured', 'cursed', 'unknown']};
 const statuses = t => STATUS[t] || STATUS._;
 const ATT = ['hostile', 'unfriendly', 'indifferent', 'friendly', 'helpful', 'allied'];
-const KIND_LABEL = {status: 'Status', attitude: 'Attitude toward the party', level: 'Level', holder: 'Now held by', quest: 'Quest', new: 'New entry', fact: 'New fact', relation: 'Relationship', reveal: 'Spoiler learned'};
+const KIND_LABEL = {status: 'Status', attitude: 'Attitude toward the party', level: 'Level', holder: 'Now held by', quest: 'Quest', new: 'New entry', fact: 'New fact', relation: 'Relationship', reveal: 'Spoiler learned', score: 'Standing', tally: 'Party track', item: 'Party inventory', todo: 'For next session'};
+const TRACK_KINDS = ['score', 'tally', 'item', 'todo'], PARTY_KINDS = ['tally', 'item', 'todo'];
 const EYE_OFF = `<svg class="eyeoff" viewBox="0 0 16 16" role="img" aria-label="Hidden from players"><title>Hidden from players</title><path d="M1.8 8S4 4.2 8 4.2 14.2 8 14.2 8 12 11.8 8 11.8 1.8 8 1.8 8z" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="8" r="1.9" fill="currentColor"/><path d="M2.6 13.4 13.4 2.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
 const SEAL = `<svg class="sealmark" viewBox="0 0 16 16" aria-label="DM callout"><circle cx="8" cy="8" r="7" fill="var(--seal)"/><path d="M5 8.2l2 2 4-4.4" stroke="#fff" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
@@ -151,6 +152,10 @@ const CALLOUTS = [
   /\b(joins?|joined|leaves?|left)\s+(the|your)\s+party\b/i,
   /\b(betray(s|ed)|turns out|was actually|is actually|the truth is)\b/i,
   /\b(for the record|make a note|note that|write (that|this) down|canon(ically)?|officially|lore update|dm note)\b/i,
+  /(\b(plus|minus)\s+(one|two|three|four|five|six|seven|eight|nine|ten|\d+)\b|[+-]\s?\d+\s+(favou?r|reputation|renown|standing|influence|trust|respect|points?))/i,
+  /\b\d[\d,]*\s+(gold|gp|platinum|pp|silver|sp|copper|cp)\b/i,
+  /\b(clock|countdown|doom track|ticks? (up|down|forward)|segments?)\b/i,
+  /\b(note for next (time|session)|for next session|remind me|reminder for me|don't let me forget)\b/i,
 ];
 const isCallout = t => CALLOUTS.some(r => r.test(t));
 const hi = (raw, rx) => { // escape a line and wrap search hits in <mark>
@@ -338,7 +343,7 @@ function codexBrief(text, limit = 12000, table = false) {
     let l;
     if (table && !known(e)) l = `${e.name} | ${e.type} | [not met yet]\n`;
     else if (table) { const v = pubEntity(e); l = `${e.name} | ${e.type} | ${v.status || '-'} | ${v.attitude || '-'}\n`; }
-    else l = `${e.name} | ${e.type} | ${e.status || '-'} | ${e.attitude || '-'}${e.aliases?.length ? ' | aka ' + e.aliases.join(', ') : ''}${!S.player && !known(e) ? ' | hidden from players' : ''}\n`;
+    else l = `${e.name} | ${e.type} | ${e.status || '-'} | ${e.attitude || '-'}${Object.entries(e.scores || {}).filter(([k]) => trackOf(k)).map(([k, n]) => ` | ${trackOf(k).name} ${signed(n)}`).join('')}${e.aliases?.length ? ' | aka ' + e.aliases.join(', ') : ''}${!S.player && !known(e) ? ' | hidden from players' : ''}\n`;
     if (out.length + l.length > limit) break; out += l;
   }
   return out || '(empty: nothing recorded yet)';
@@ -370,14 +375,18 @@ END OF PART
 Reply with only one JSON object of this shape:
 {"scenes":[{"at":"h:mm:ss","end":"h:mm:ss","kind":"combat|social|exploration|puzzle|downtime|rules|table-talk","title":"short title","summary":"one or two sentences"}],
 "events":[{"at":"h:mm:ss","text":"what happened, past tense","weight":1}],
-"changes":[{"at":"h:mm:ss","entity":"name as in the codex or as spoken","type":"pc|npc|location|faction|item|quest|creature|lore","kind":"status|attitude|level|holder|quest|new|fact|relation","value":"see rules","text":"one sentence for the codex entry","quote":"the exact words from the transcript","speaker":"who said it","callout":true,"confidence":0.9}],
+"changes":[{"at":"h:mm:ss","entity":"name as in the codex or as spoken","type":"pc|npc|location|faction|item|quest|creature|lore","kind":"status|attitude|level|holder|quest|new|fact|relation|score|tally|item|todo","value":"see rules","track":"score and tally only","op":"add|set (tally only)","amount":0,"max":0,"text":"one sentence for the codex entry","quote":"the exact words from the transcript","speaker":"who said it","callout":true,"confidence":0.9}],
 "quotes":[{"at":"h:mm:ss","speaker":"name","text":"exact words","why":"funny|epic|heartfelt|clever|ominous"}],
 "threads":["open question or hook raised in this part"],
 "nameFixes":[{"heard":"misheard spelling","means":"correct name"}]}
 
 Rules for changes (things that should update the campaign notes):
 - kind "status": value is one of alive, dead, missing, captured, cursed, unknown (quests: active, completed, failed; places: known, visited, destroyed; items: owned, lost, destroyed).
-- kind "attitude": an NPC's or faction's attitude toward the party; value one of ${ATT.join(', ')}. "Gains favor with X" usually means one step friendlier.
+- kind "attitude": an NPC's or faction's attitude toward the party; value one of ${ATT.join(', ')}. "Gains favor with X" with no number usually means one step friendlier.
+- kind "score": the DM gives a number to an NPC's or faction's standing ("plus one favor with Clara", "minus 3 with the Blackstones"); entity is who; track is one of: ${tracks().filter(t => t.kind === 'score').map(t => t.name).join(', ') || 'Favor'}; amount is the signed number (+1, -3). Use it only when a number is said.
+- kind "tally": something the whole party keeps count of changes (${tracks().filter(t => t.kind !== 'score').map(t => t.kind === 'clock' ? `${t.name}: a clock of ${t.max}` : t.name).join('; ') || 'Gold'}): entity "the party"; track is its name; op "add" with amount the signed change ("the party gains 200 gold": +200; "you spend 50 gold": -50), or op "set" with amount the new value ("the ritual clock moves to 4 of 6": 4, max 6). A clock or count the DM names that is not in that list is fine: give its name, and max for a clock.
+- kind "item": the party as a group gains or uses up things it carries (potions, rations, torches, trade goods, keys): entity is the thing; amount is the signed count (gains two potions: +2; uses one: -1). A single named or magic item one character takes is kind "holder" instead. Money is kind "tally".
+- kind "todo": the DM tells themself to remember something for next session ("note for next time: Babbo owes the innkeeper"); entity "next session"; text is the reminder in a few words.
 - kind "level": value is the new level number, one change per character.
 - kind "holder": an item changed hands; value is who holds it now.
 - kind "quest": a quest started, was completed or failed; value active, completed or failed; entity is the quest's name.
@@ -426,7 +435,7 @@ function mergeChanges(list) {
   const out = new Map();
   for (const c of list) {
     if (!c || !c.entity || !c.kind) continue;
-    const k = `${core(c.entity)}|${c.kind}|${norm(c.value)}`;
+    const k = TRACK_KINDS.includes(c.kind) ? `${core(c.entity)}|${c.kind}|${norm(c.track)}|${c.op}|${c.amount}|${Math.round(secs(c.at) / 60)}|${norm(c.text).slice(0, 40)}` : `${core(c.entity)}|${c.kind}|${norm(c.value)}`;
     const o = out.get(k);
     if (!o) out.set(k, {...c});
     else { o.confidence = Math.max(+o.confidence || 0, +c.confidence || 0); o.callout = o.callout || c.callout; if (secs(c.at) < secs(o.at)) { o.at = c.at; o.quote = c.quote || o.quote; } }
@@ -485,6 +494,13 @@ async function saveAnalysis(s, notes, syn, reveals = [], open = []) {
   for (const c of S.changes.filter(c => c.sid === s.id && c.state === 'pending')) await del(`${P.changes(S.cid)}/${c.id}`);
   let n = 0;
   for (const c of changes) {
+    if (TRACK_KINDS.includes(c.kind)) {
+      const x = trackChange(c); if (!x) continue;
+      const id = 'x-' + uid();
+      await save(`${P.changes(S.cid)}/${id}`, {id, sid: s.id, no: s.no, entity: String(c.entity || '').slice(0, 120), type: 'party', value: '', text: String(c.text || '').slice(0, 600), quote: String(c.quote || '').slice(0, 400), at: secs(c.at), speaker: String(c.speaker || ''),
+        callout: !!c.callout, confidence: Math.max(0, Math.min(1, +c.confidence || .5)), entityId: null, state: 'pending', created: Date.now(), ...x});
+      n++; continue;
+    }
     const e = findEntity(c.entity, c.type);
     let kind = KIND_LABEL[c.kind] && c.kind !== 'reveal' ? c.kind : 'fact';
     let value = String(c.value ?? '').trim().toLowerCase();
@@ -531,6 +547,7 @@ function paintJob() {
 const pickF = (o, ks) => Object.fromEntries(ks.map(k => [k, o[k] === undefined ? null : clone(o[k])]));
 async function applyChange(id, over = {}) {
   const c = {...S.changes.find(x => x.id === id), ...over};
+  if (PARTY_KINDS.includes(c.kind)) return applyParty(c);
   let e = (c.entityId && ent(c.entityId)) || findEntity(c.entity, c.type), created = false, before = null;
   if (!e) { e = {id: 'e-' + uid(), name: c.entity, type: c.type || 'lore', aliases: [], status: statuses(c.type)[0], attitude: '', summary: c.text || '', notes: '', tags: [], history: [], firstSeen: c.sid, pub: {known: true}, created: Date.now()}; created = true; }
   else { e = clone(e); before = pickF(e, ['status', 'attitude', 'level', 'holder', 'relations', 'lastSeen']); before.known = typeof e.pub?.known === 'boolean' ? e.pub.known : null; }
@@ -539,19 +556,26 @@ async function applyChange(id, over = {}) {
   if (c.kind === 'level' && +c.value) e.level = +c.value;
   if (c.kind === 'holder') e.holder = c.value;
   if (c.kind === 'relation' && c.value) e.relations = [...(e.relations || []), c.value];
+  let delta = null;
+  if (c.kind === 'score') {
+    const t = trackOf(c.track) || {}, cur = +(e.scores?.[c.track]) || 0, nv = clampT(t, cur + (+c.amount || 0));
+    delta = nv - cur; e.scores = {...(e.scores || {}), [c.track]: nv};
+    c.value = `${t.name || c.trackName || 'Score'} ${signed(+c.amount)} (now ${signed(nv)})`;
+  }
   let rid = null;
   if (c.kind === 'reveal') { const x = secretsOf(e).find(y => y.id === c.secretId); if (x && !x.revealed) { x.revealed = {sid: c.sid, no: c.no, at: c.at, cid: c.id}; rid = x.id; } }
   if (!known(e)) e.pub = {...(e.pub || {}), known: true}; // the table has met it now
-  e.history = [...(e.history || []), {cid: c.id, sid: c.sid, no: c.no, at: c.at, kind: c.kind, value: c.value, text: c.text, quote: c.quote, ...(rid ? {rid} : {})}];
+  e.history = [...(e.history || []), {cid: c.id, sid: c.sid, no: c.no, at: c.at, kind: c.kind, value: c.value, text: c.text, quote: c.quote, ...(rid ? {rid} : {}), ...(c.kind === 'score' ? {track: c.track} : {})}];
   e.lastSeen = c.sid; e.updated = Date.now();
   if (!await save(`${P.ents(S.cid)}/${e.id}`, e)) return false;
   upsert('ents', e);
-  const done = {...c, state: 'applied', entityId: e.id, made: created, before, appliedAt: Date.now()};
+  const done = {...c, state: 'applied', entityId: e.id, made: created, before, appliedAt: Date.now(), ...(delta != null ? {delta} : {})};
   upsert('changes', done); render(); vaultSoon();
   return save(`${P.changes(S.cid)}/${c.id}`, done);
 }
 async function undoChange(id) {
   const c = S.changes.find(x => x.id === id), e = c && ent(c.entityId);
+  if (c && PARTY_KINDS.includes(c.kind)) return undoParty(c);
   if (e) {
     const rest = (e.history || []).filter(h => h.cid !== c.id);
     if (c.made && !rest.length) { drop('ents', e.id); await del(`${P.ents(S.cid)}/${e.id}`); }
@@ -559,14 +583,145 @@ async function undoChange(id) {
       const {known: k, pub: oldPub, secrets: oldSecrets, ...b} = c.before || {}, back = {...clone(e), ...b, history: rest, updated: Date.now()};
       if (c.before) { const pub = {...(e.pub || {})}, was = typeof k === 'boolean' ? k : oldPub?.known; if (typeof was === 'boolean') pub.known = was; else delete pub.known; back.pub = pub; }
       if (c.kind === 'reveal') back.secrets = secretsOf(e).map(x => x.id === c.secretId && x.revealed?.cid === c.id ? {...x, revealed: null} : x);
+      if (c.kind === 'score' && c.track) back.scores = {...(e.scores || {}), [c.track]: (+(e.scores?.[c.track]) || 0) - (+c.delta || 0)};
       upsert('ents', back); await save(`${P.ents(S.cid)}/${e.id}`, back);
     }
   }
-  const undone = {...c, state: 'pending', before: null, made: null, appliedAt: null};
+  const undone = {...c, state: 'pending', before: null, made: null, appliedAt: null, delta: null};
   upsert('changes', undone); render();
   await save(`${P.changes(S.cid)}/${c.id}`, undone);
 }
+
+/* ======================================================================= tracks: standing, the party's counts and clocks, notes for next session */
+// Numbers the DM's callouts change. Scores (Favor) live on each codex entry; the party's counters (Gold), clocks,
+// what it carries and the DM's notes for next session live on the campaign, under party. Each change is a lore
+// change like any other: proposed with the recap, applied by the DM, and undone by reversing just its own step.
+const DEFAULT_TRACKS = [{id: 't-favor', name: 'Favor', kind: 'score', min: -10, max: 10, show: true}, {id: 't-gold', name: 'Gold', kind: 'counter', show: true}];
+const tracks = () => Array.isArray(S.camp?.tracks) ? S.camp.tracks : DEFAULT_TRACKS;
+const trackOf = id => tracks().find(t => t.id === id);
+const party = () => S.camp?.party || {};
+const signed = n => (n > 0 ? '+' : '') + (+n || 0);
+const clampT = (t, v) => Math.max(t?.min ?? -Infinity, Math.min(t?.max ?? Infinity, Math.round(+v || 0)));
+const findTrack = (name, score) => {
+  const n = norm(name), list = tracks().filter(t => (t.kind === 'score') === !!score);
+  return list.find(t => norm(t.name) === n) || (n ? list.find(t => norm(t.name).includes(n) || n.includes(norm(t.name))) : null) || null;
+};
+const toInt = v => { const m = String(v ?? '').replace(/,/g, '').match(/[-+]?\d+/); return m ? parseInt(m[0], 10) : 0; };
+function trackChange(c) { // a proposal from Claude, checked and tied to a track
+  const amt = toInt(c.amount);
+  if (c.kind === 'score') {
+    const t = findTrack(c.track || 'favor', true) || tracks().find(t => t.kind === 'score'), e = findEntity(c.entity, c.type);
+    if (!t || !amt) return null;
+    return {kind: 'score', track: t.id, trackName: t.name, amount: amt, value: `${t.name} ${signed(amt)}`, entityId: e?.id || null, type: e?.type || (TYPES[c.type] ? c.type : 'npc')};
+  }
+  if (c.kind === 'tally') {
+    const op = c.op === 'set' ? 'set' : 'add', t = findTrack(c.track, false), name = t?.name || String(c.track || '').trim().slice(0, 60);
+    if (!name || (op === 'add' && !amt)) return null;
+    const max = !t && toInt(c.max) > 0 ? Math.min(40, toInt(c.max)) : null;
+    return {kind: 'tally', track: t?.id || null, trackName: name, newTrack: t ? null : {kind: max ? 'clock' : 'counter', max}, op, amount: amt, value: op === 'set' ? `${name} → ${amt}` : `${name} ${signed(amt)}`, entity: 'The party'};
+  }
+  if (c.kind === 'item') {
+    const name = String(c.entity || '').trim().slice(0, 80); if (!name || !amt) return null;
+    return {kind: 'item', amount: amt, value: `${signed(amt)} ${name}`, entity: name};
+  }
+  if (c.kind === 'todo') return String(c.text || '').trim() ? {kind: 'todo', entity: 'Next session'} : null;
+  return null;
+}
+const partyCopy = () => { const p = clone(party()); return {tally: {...(p.tally || {})}, items: [...(p.items || [])], todo: [...(p.todo || [])]}; };
+const addItem = (p, name, amt) => { // returns how much really changed: nobody can use up more than the party carries
+  const i = p.items.findIndex(x => norm(x.name) === norm(name)), had = i >= 0 ? +p.items[i].qty || 0 : 0, q = Math.max(0, had + amt);
+  if (i >= 0) { if (q > 0) p.items[i] = {...p.items[i], qty: q}; else p.items.splice(i, 1); } else if (q > 0) p.items.push({name, qty: q});
+  return q - had;
+};
+async function saveParty(upd) {
+  S.camp = {...S.camp, ...upd}; upsert('camps', S.camp);
+  return patch(P.camp(S.cid), upd);
+}
+async function applyParty(c) {
+  const p = partyCopy(); let tr = tracks(), made = null, delta = null;
+  if (c.kind === 'tally') {
+    let t = (c.track && trackOf(c.track)) || tr.find(x => x.kind !== 'score' && norm(x.name) === norm(c.trackName));
+    if (!t) { t = {id: 't-' + uid(), name: c.trackName || 'Count', kind: c.newTrack?.kind || 'counter', ...(c.newTrack?.max ? {min: 0, max: c.newTrack.max} : {}), show: true}; tr = [...tr, t]; made = t.id; }
+    const cur = +p.tally[t.id] || 0, nv = clampT(t, c.op === 'set' ? +c.amount : cur + (+c.amount || 0));
+    p.tally[t.id] = nv; delta = nv - cur; c = {...c, track: t.id, trackName: t.name};
+  }
+  if (c.kind === 'item') delta = addItem(p, c.entity, +c.amount || 0);
+  if (c.kind === 'todo') p.todo.push({id: c.id, text: c.text, sid: c.sid, no: c.no, at: c.at, done: false});
+  if (!await saveParty({party: p, ...(made ? {tracks: tr} : {})})) return false;
+  const done = {...c, state: 'applied', before: {made, delta}, appliedAt: Date.now()};
+  upsert('changes', done); render(); vaultSoon();
+  return save(`${P.changes(S.cid)}/${c.id}`, done);
+}
+async function undoParty(c) {
+  const p = partyCopy(), b = c.before || {}; let tr = tracks();
+  if (c.kind === 'tally' && c.track) {
+    if (b.made) { delete p.tally[c.track]; tr = tr.filter(t => t.id !== c.track); }
+    else p.tally[c.track] = (+p.tally[c.track] || 0) - (+b.delta || 0);
+  }
+  if (c.kind === 'item') addItem(p, c.entity, -(b.delta ?? (+c.amount || 0)));
+  if (c.kind === 'todo') p.todo = p.todo.filter(x => x.id !== c.id);
+  await saveParty({party: p, ...(b.made ? {tracks: tr} : {})});
+  const undone = {...c, state: 'pending', before: null, appliedAt: null, ...(b.made ? {track: null} : {})};
+  upsert('changes', undone); render();
+  await save(`${P.changes(S.cid)}/${c.id}`, undone);
+}
+const clockSvg = (v, max) => `<span class="clock" role="img" aria-label="${v} of ${max}">${Array.from({length: max}, (_, i) => `<i class="${i < v ? 'on' : ''}"></i>`).join('')}</span>`;
+function partyCard() {
+  const p = party(), ts = tracks().filter(t => t.kind !== 'score' && (!S.player || t.show !== false)), items = p.items || [], todo = S.player ? [] : (p.todo || []).filter(x => !x.done);
+  const val = t => +(p.tally?.[t.id]) || 0;
+  if (!ts.some(t => val(t) || t.kind === 'clock') && !items.length && !todo.length) return '';
+  return `<section class="card partycard"><div class="pgrid">
+   ${ts.length ? `<div><h3>The party</h3><div class="tl">${ts.map(t => `<div class="trk"><span>${esc(t.name)}</span>${t.kind === 'clock' && t.max ? `${clockSvg(val(t), t.max)}<b>${val(t)}/${esc(t.max)}</b>` : `<b>${val(t).toLocaleString()}</b>`}</div>`).join('')}</div></div>` : ''}
+   ${items.length ? `<div><h3>Carried</h3><ul class="sm carried">${items.map(i => `<li>${esc(i.name)}${+i.qty !== 1 ? ` <b>×${esc(i.qty)}</b>` : ''}</li>`).join('')}</ul></div>` : ''}
+   ${todo.length ? `<div><h3>For next session</h3>${todo.map(x => `<label class="check"><input type="checkbox" data-todo="${esc(x.id)}"><span class="sm">${esc(x.text)}${x.no != null ? ` <span class="tiny mu">· session ${esc(x.no)}</span>` : ''}</span></label>`).join('')}</div>` : ''}
+  </div>${S.player ? '' : `<p class="tiny mu" style="margin:10px 0 0">Your callouts change these. <a href="#table">Edit tracks</a></p>`}</section>`;
+}
+function tracksCard() {
+  const p = party(), val = t => +(p.tally?.[t.id]) || 0;
+  const row = t => `<div class="trow"><input name="name-${esc(t.id)}" value="${esc(t.name)}" aria-label="Track name" required>
+    <select name="kind-${esc(t.id)}" aria-label="Kind of track"><option value="score"${t.kind === 'score' ? ' selected' : ''}>Per NPC or faction</option><option value="counter"${t.kind === 'counter' ? ' selected' : ''}>Party count</option><option value="clock"${t.kind === 'clock' ? ' selected' : ''}>Clock</option></select>
+    ${t.kind === 'score' ? `<span class="tiny mu">${esc(t.min ?? -10)} to ${esc(t.max ?? 10)}</span>` : `<label class="f inl"><span>Now</span><input name="val-${esc(t.id)}" type="number" value="${val(t)}"${t.kind === 'clock' ? ` min="0" max="${esc(t.max || 6)}"` : ''}></label>`}
+    ${t.kind === 'clock' ? `<label class="f inl"><span>of</span><input name="max-${esc(t.id)}" type="number" min="2" max="40" value="${esc(t.max || 6)}"></label>` : ''}
+    <label class="check"><input type="checkbox" name="show-${esc(t.id)}"${t.show !== false ? ' checked' : ''}><span class="tiny">Players see it</span></label>
+    <button type="button" class="btn small ghost dg" data-deltrack="${esc(t.id)}" aria-label="Remove ${esc(t.name)}">Remove</button></div>`;
+  return `<section class="card" style="display:grid;gap:12px"><h2>Tracks</h2>
+   <p class="sm" style="margin:0">Numbers your callouts change. Say them at the table, ideally after “for the record”: <i>“plus one favor with Clara”</i>, <i>“the party gains 200 gold”</i>, <i>“the ritual clock moves to 4 of 6”</i>, <i>“you use two healing potions”</i>, <i>“note for next session: Babbo owes the innkeeper”</i>. Claude proposes each one with the recap, for you to apply. A clock you name at the table is added by itself.</p>
+   <form id="tracksForm" style="display:grid;gap:10px">${tracks().map(row).join('')}
+    <div class="row"><button type="button" class="btn small" data-a="addTrack">Add a track</button></div>
+    <h3>Carried by the party</h3>
+    ${(p.items || []).map((i, k) => `<div class="trow"><input name="iname-${k}" value="${esc(i.name)}" aria-label="Item"><label class="f inl"><span>×</span><input name="iqty-${k}" type="number" min="0" value="${esc(i.qty)}" aria-label="How many"></label></div>`).join('') || '<p class="tiny mu" style="margin:0">Nothing yet.</p>'}
+    <div class="trow"><input name="iname-new" placeholder="Add something the party carries" aria-label="New item"><label class="f inl"><span>×</span><input name="iqty-new" type="number" min="1" value="1" aria-label="How many"></label></div>
+    <p class="tiny mu" style="margin:0">Set a count to 0 to remove it.</p>
+    <div class="row end"><button class="btn pri">Save tracks</button></div></form></section>`;
+}
+function readTracks(f) { // the Tracks form, as tracks and the party's counts
+  const fd = new FormData(f), g = k => String(fd.get(k) ?? '').trim(), p = partyCopy();
+  const ts = tracks().map(t => {
+    const kind = ['score', 'counter', 'clock'].includes(g('kind-' + t.id)) ? g('kind-' + t.id) : t.kind, n = {...t, name: g('name-' + t.id) || t.name, kind, show: fd.has('show-' + t.id)};
+    if (kind === 'clock') { n.min = 0; n.max = Math.max(2, Math.min(40, toInt(g('max-' + t.id)) || t.max || 6)); }
+    else if (kind === 'score') { n.min = t.kind === 'score' ? t.min ?? -10 : -10; n.max = t.kind === 'score' ? t.max ?? 10 : 10; }
+    else { delete n.min; delete n.max; }
+    if (kind !== 'score' && fd.has('val-' + t.id)) p.tally[t.id] = clampT(n, toInt(g('val-' + t.id)));
+    return n;
+  });
+  const items = [];
+  (p.items || []).forEach((i, k) => { const name = g('iname-' + k), q = toInt(g('iqty-' + k)); if (name && q > 0) items.push({...i, name, qty: q}); });
+  if (g('iname-new') && toInt(g('iqty-new')) > 0) items.push({name: g('iname-new'), qty: toInt(g('iqty-new'))});
+  p.items = items;
+  return {tracks: ts, party: p};
+}
 const describe = c => {
+  if (c.kind === 'score') {
+    const e = c.entityId && ent(c.entityId), t = trackOf(c.track), cur = +(e?.scores?.[c.track]) || 0, name = t?.name || c.trackName || 'Score';
+    return c.state === 'applied' ? `${name} ${signed(c.amount)}` : `${name} ${signed(c.amount)} (${signed(cur)} → ${signed(clampT(t, cur + (+c.amount || 0)))})`;
+  }
+  if (c.kind === 'tally') {
+    const t = c.track && trackOf(c.track), name = t?.name || c.trackName, cur = t ? +(party().tally?.[t.id]) || 0 : 0, nv = clampT(t || (c.newTrack?.max ? {min: 0, max: c.newTrack.max} : {}), c.op === 'set' ? +c.amount : cur + (+c.amount || 0));
+    const of = (t?.kind === 'clock' && t.max) || c.newTrack?.max;
+    return c.state === 'applied' ? `${name} ${c.op === 'set' ? `→ ${c.amount}` : signed(c.amount)}` : `${name} ${c.op === 'set' ? '' : signed(c.amount) + ' '}(${cur.toLocaleString()} → ${nv.toLocaleString()}${of ? ` of ${of}` : ''})${t ? '' : ` · new ${c.newTrack?.kind === 'clock' ? 'clock' : 'count'}`}`;
+  }
+  if (c.kind === 'item') return `Party inventory: ${signed(c.amount)} ${c.entity}`;
+  if (c.kind === 'todo') return 'For next session';
   const v = c.value ? ` → ${c.value}` : '';
   return c.kind === 'new' ? `New ${TYPE1[c.type] || 'entry'}` : c.kind === 'fact' ? 'New fact' : c.kind === 'reveal' ? 'Spoiler learned' : `${KIND_LABEL[c.kind] || c.kind}${v}`;
 };
@@ -581,13 +736,14 @@ const secretsOf = e => Array.isArray(e?.secrets) ? e.secrets.filter(x => x && x.
 const openSecrets = () => S.ents.flatMap(e => secretsOf(e).filter(x => x.text && !x.revealed).map(x => ({e, x})));
 const byTime = (a, b) => (+a.no || 0) - (+b.no || 0) || (+a.at || 0) - (+b.at || 0);
 function pubEntity(e) {
-  const facts = (e.history || []).filter(h => h && !h.hidden).map(h => ({sid: h.sid || null, no: h.no ?? null, at: +h.at || 0, kind: h.kind || 'fact', value: h.value ?? '', text: String(h.text || ''), quote: String(h.quote || '')})).sort(byTime).slice(-300);
+  const facts = (e.history || []).filter(h => h && !h.hidden && !(h.kind === 'score' && trackOf(h.track)?.show === false)).map(h => ({sid: h.sid || null, no: h.no ?? null, at: +h.at || 0, kind: h.kind || 'fact', value: h.value ?? '', text: String(h.text || ''), quote: String(h.quote || '')})).sort(byTime).slice(-300);
   const last = (...ks) => { for (let i = facts.length - 1; i >= 0; i--) if (ks.includes(facts[i].kind) && facts[i].value !== '' && facts[i].value != null) return String(facts[i].value); return null; };
   const pc = e.type === 'pc'; // a player's own character is no secret to them
   return {id: e.id, name: e.name || '', type: e.type || 'lore',
     status: pc ? e.status || '' : last('status', 'quest') ?? (e.status === statuses(e.type)[0] ? e.status : ''),
     attitude: pc ? '' : last('attitude') ?? '', level: pc ? +e.level || null : null, holder: last('holder') ?? '',
-    summary: String(e.pub?.summary || ''), history: facts, relations: facts.filter(f => f.kind === 'relation' && f.value).map(f => String(f.value)), firstSeen: e.firstSeen || null};
+    summary: String(e.pub?.summary || ''), history: facts, relations: facts.filter(f => f.kind === 'relation' && f.value).map(f => String(f.value)), firstSeen: e.firstSeen || null,
+    scores: Object.fromEntries(Object.entries(e.scores || {}).filter(([k, v]) => v != null && trackOf(k) && trackOf(k).show !== false))};
 }
 function pubSession(s, withLines) {
   const r = s.recap, tr = withLines && +s.chunks > 0;
@@ -609,6 +765,7 @@ async function saveEntryForm(f, quiet) {
   if (fd.has('holder')) d.holder = str('holder');
   if (!statuses(d.type).includes(d.status) && d.type !== e0.type) d.status = statuses(d.type)[0];
   d.pub = {...(e0.pub || {}), known: fd.has('known'), summary: str('pubSummary')};
+  for (const t of tracks().filter(t => t.kind === 'score')) if (fd.has('score-' + t.id)) { const v = str('score-' + t.id), sc = {...(d.scores || {})}; if (v === '') delete sc[t.id]; else sc[t.id] = clampT(t, toInt(v)); d.scores = sc; }
   const xs = secretsOf(e0).map(x => fd.has('sec-' + x.id) ? {...x, text: str('sec-' + x.id)} : x).filter(x => x.text);
   if (str('newSecret')) xs.push({id: 'k-' + uid(), text: str('newSecret'), revealed: null, created: Date.now()});
   d.secrets = xs;
@@ -659,7 +816,9 @@ function watchParty() {
 const queueSync = () => { if (!Sync.cid) return; clearTimeout(Sync.t); Sync.t = setTimeout(runSync, 900); };
 function partyDocs() {
   const c = S.camp, tr = c.share?.transcripts !== false;
-  return {camp: {id: S.cid, name: c.name || '', system: c.system || '', shared: true},
+  const shown = tracks().filter(t => t.show !== false), p = party();
+  return {camp: {id: S.cid, name: c.name || '', system: c.system || '', shared: true, tracks: shown,
+      party: {tally: Object.fromEntries(Object.entries(p.tally || {}).filter(([k]) => shown.some(t => t.id === k))), items: p.items || []}},
     players: new Map(S.players.map(p => [p.id, pubPlayer(p)])),
     entities: new Map(S.ents.filter(known).map(e => [e.id, pubEntity(e)])),
     sessions: new Map(S.sessions.filter(s => s.shared).map(s => [s.id, pubSession(s, tr)]))};
@@ -949,8 +1108,8 @@ function viewChronicle() {
     const head = `<div class="hero"><div><p class="kicker">The party's chronicle</p><h1>${esc(S.camp.name)}</h1><p class="mu">${ss.length} session${ss.length === 1 ? '' : 's'} · ${S.ents.length} codex entr${S.ents.length === 1 ? 'y' : 'ies'} · ${N.list.length} note${N.list.length === 1 ? '' : 's'} of yours</p></div>
      <div class="row"><a class="btn" href="#notes">My notes</a>${S.sample ? '<a class="btn pri" href="#ask">Ask about the story</a>' : ''}</div></div>`;
     if (!S.ready.sessions) return head + `<p class="mu">Loading sessions…</p>`;
-    if (!ss.length) return head + `<div class="empty"><h2>No sessions shared yet</h2><p>Your DM shares each session's recap here after the game. The codex and your notes are ready now.</p></div>`;
-    return head + `<div class="chapters">${ss.map(s => {
+    if (!ss.length) return head + partyCard() + `<div class="empty"><h2>No sessions shared yet</h2><p>Your DM shares each session's recap here after the game. The codex and your notes are ready now.</p></div>`;
+    return head + partyCard() + `<div class="chapters">${ss.map(s => {
       const m = spkMap(s), mine = N.list.filter(n => n.sid === s.id).length;
       return `<a class="chapter" href="#session-${esc(s.id)}"><div class="no">${esc(s.no ?? '–')}<small>${esc(niceDate(s.date))}<br>${esc(dur(s.duration))}</small></div>
        <div><h3>${esc(s.title || 'Untitled session')}</h3></div>
@@ -963,7 +1122,7 @@ function viewChronicle() {
   const note = pend.length ? `<div class="notice"><span><b>${pend.length} lore change${pend.length === 1 ? '' : 's'}</b> waiting for your nod${pend.some(c => c.callout) ? `, including ${pend.filter(c => c.callout).length} DM callout${pend.filter(c => c.callout).length === 1 ? '' : 's'}` : ''}.</span><a class="btn seal" href="#changes">Review changes</a></div>` : '';
   if (!S.ready.sessions) return head + `<p class="mu">Loading sessions…</p>`;
   if (!ss.length) return head + `<div class="empty"><h2>No sessions yet</h2><p>Add a transcript from the free pipeline (transcript.json), or paste any transcript with “Name: line” or subtitle times.</p><button class="btn pri" data-a="import">Add your first session</button></div>`;
-  return head + note + `<div class="chapters">${ss.map(s => {
+  return head + note + partyCard() + `<div class="chapters">${ss.map(s => {
     const m = spkMap(s), pc = S.changes.filter(c => c.sid === s.id && c.state === 'pending').length;
     const st = s.status === 'analyzed' ? `<span class="tag completed">Recap written</span>` : (s.speakers || []).some(sp => !sp.playerId && !sp.ignore) ? `<span class="tag">Needs speaker names</span>` : `<span class="tag">Ready for the recap</span>`;
     return `<a class="chapter" href="#session-${esc(s.id)}"><div class="no">${esc(s.no ?? '–')}<small>${esc(niceDate(s.date))}<br>${esc(dur(s.duration))}</small></div>
@@ -1071,7 +1230,7 @@ function jumpTo(t) {
 function changeCard(c, withSession) {
   const e = c.entityId && ent(c.entityId), applied = c.state === 'applied', gone = c.state === 'rejected';
   return `<div class="chg${c.callout ? ' callout' : ''}${applied || gone ? ' done' : ''}">
-   <div><div class="row" style="gap:8px"><h4>${e ? `<a href="#entry-${esc(e.id)}">${esc(c.entity)}</a>` : esc(c.entity)}</h4><span class="tag">${esc(TYPE1[c.type] || c.type)}</span>${c.callout ? `<span class="tag hostile">${SEAL}DM callout</span>` : ''}${!e && c.kind !== 'new' && !applied ? '<span class="tag">creates an entry</span>' : ''}${e && !applied && !known(e) ? `<span class="tag">${EYE_OFF} players will see this entry</span>` : ''}${e && !applied && norm(e.name) !== norm(c.entity) ? `<span class="tag">goes to ${esc(e.name)}</span>` : ''}</div>
+   <div><div class="row" style="gap:8px"><h4>${e ? `<a href="#entry-${esc(e.id)}">${esc(c.entity)}</a>` : esc(c.entity)}</h4><span class="tag">${esc(TYPE1[c.type] || (c.type === 'party' ? 'Party' : c.type))}</span>${c.callout ? `<span class="tag hostile">${SEAL}DM callout</span>` : ''}${!e && c.kind !== 'new' && !PARTY_KINDS.includes(c.kind) && !applied ? '<span class="tag">creates an entry</span>' : ''}${e && !applied && !known(e) ? `<span class="tag">${EYE_OFF} players will see this entry</span>` : ''}${e && !applied && norm(e.name) !== norm(c.entity) ? `<span class="tag">goes to ${esc(e.name)}</span>` : ''}</div>
    <div style="margin-top:4px"><b>${esc(describe(c))}</b>${c.text ? ` · ${esc(c.text)}` : ''}</div>
    ${c.quote ? `<p class="q">“${esc(c.quote)}”${c.speaker ? ` · ${esc(c.speaker)}` : ''}</p>` : ''}
    <div class="tiny mu" style="margin-top:4px">${withSession ? `<a href="#session-${esc(c.sid)}">Session ${esc(c.no)}</a> · ` : ''}<button class="at" data-go="${esc(c.sid)}" data-t="${+c.at}">${hms(c.at)}</button>${c.confidence < .6 ? ' · Claude was unsure' : ''}</div></div>
@@ -1118,13 +1277,14 @@ function viewCodex() {
    <span class="chip${f.type === 'all' ? ' on' : ''}" data-ct="all">All ${S.ents.length}</span>${Object.entries(TYPES).filter(([t]) => counts[t]).map(([t, l]) => `<span class="chip${f.type === t ? ' on' : ''}" data-ct="${t}">${esc(l)} ${counts[t]}</span>`).join('')}
    ${hidden ? `<span class="chip${f.type === 'hidden' ? ' on' : ''}" data-ct="hidden">${EYE_OFF} Hidden from players ${hidden}</span>` : ''}</div>
    ${!S.ents.length ? (S.player ? `<div class="empty"><h2>The codex is empty</h2><p>It fills up as your party meets people, places and things.</p></div>` : `<div class="empty"><h2>The codex is empty</h2><p>It fills up as you approve lore changes. You can also add entries by hand, or import your existing notes (Obsidian or any text) and let Claude sort them into entries.</p></div>`) :
-   `<div class="codex"><div class="elist">${groups.map(([t, l]) => `<h5>${esc(TYPES[t])}</h5>${l.map(e => `<a href="#entry-${esc(e.id)}" class="${sel && sel.id === e.id ? 'on' : ''}"><b>${!S.player && !known(e) ? EYE_OFF + ' ' : ''}${esc(e.name)}</b>${e.status && !['alive', 'known', 'active', 'owned'].includes(e.status) ? `<span class="tag ${esc(e.status)}">${esc(e.status)}</span>` : e.attitude ? `<span class="tag ${esc(e.attitude)}">${esc(e.attitude)}</span>` : '<span></span>'}<small>${esc(blurb(e))}</small></a>`).join('')}`).join('') || '<p class="mu" style="padding:14px">Nothing matches.</p>'}</div>
+   `<div class="codex"><div class="elist">${groups.map(([t, l]) => `<h5>${esc(TYPES[t])}</h5>${l.map(e => `<a href="#entry-${esc(e.id)}" class="${sel && sel.id === e.id ? 'on' : ''}"><b>${!S.player && !known(e) ? EYE_OFF + ' ' : ''}${esc(e.name)}</b>${e.status && !['alive', 'known', 'active', 'owned'].includes(e.status) ? `<span class="tag ${esc(e.status)}">${esc(e.status)}</span>` : e.attitude ? `<span class="tag ${esc(e.attitude)}">${esc(e.attitude)}</span>` : scoreTag(e) || '<span></span>'}<small>${esc(blurb(e))}</small></a>`).join('')}`).join('') || '<p class="mu" style="padding:14px">Nothing matches.</p>'}</div>
    <div>${sel ? (S.player ? entryView(sel) : entryEditor(sel)) : `<div class="empty">Pick an entry to read${S.player ? '' : ' or edit'} it.</div>`}</div></div>`}`;
 }
+const scoreTag = e => { const [k, n] = Object.entries(e.scores || {}).find(([k, n]) => trackOf(k) && n) || []; return k ? `<span class="tag ${n > 0 ? 'friendly' : 'hostile'}">${esc(trackOf(k).name)} ${esc(signed(n))}</span>` : ''; };
 function entryEditor(e) {
   const hist = (e.history || []).map((h, i) => ({...h, key: h.cid || h.rid || 'i' + i})).sort((a, b) => (b.no || 0) - (a.no || 0) || (b.at || 0) - (a.at || 0));
   const v = pubEntity(e), isK = known(e), xs = secretsOf(e);
-  const sees = [v.status, v.attitude, v.level && `level ${v.level}`, v.holder && `held by ${v.holder}`].filter(Boolean).map(esc).join(' · ');
+  const sees = [v.status, v.attitude, v.level && `level ${v.level}`, v.holder && `held by ${v.holder}`, ...Object.entries(v.scores || {}).map(([k, n]) => `${trackOf(k)?.name} ${signed(n)}`)].filter(Boolean).map(esc).join(' · ');
   return `<form class="card" id="entryForm" data-id="${esc(e.id)}" style="display:grid;gap:12px">
    <div class="row" style="justify-content:space-between"><span class="tag">${esc(TYPE1[e.type] || e.type)}${isK ? '' : ` · ${EYE_OFF} hidden from players`}</span><span class="tiny mu">${e.firstSeen && sess(e.firstSeen) ? `First seen in session ${esc(sess(e.firstSeen).no)}` : ''}</span></div>
    <input name="name" class="ttl" value="${esc(e.name)}" aria-label="Name" required>
@@ -1134,6 +1294,7 @@ function entryEditor(e) {
    ${['npc', 'faction', 'creature', 'pc'].includes(e.type) ? `<label class="f"><span>Attitude toward the party</span><select name="attitude"><option value="">—</option>${ATT.map(a => `<option${a === e.attitude ? ' selected' : ''}>${a}</option>`).join('')}</select></label>` : ''}
    ${e.type === 'pc' ? `<label class="f"><span>Level</span><input name="level" type="number" min="1" max="30" value="${esc(e.level || '')}"></label>` : ''}
    ${e.type === 'item' ? `<label class="f"><span>Held by</span><input name="holder" value="${esc(e.holder || '')}"></label>` : ''}
+   ${['npc', 'faction', 'creature'].includes(e.type) || Object.keys(e.scores || {}).length ? tracks().filter(t => t.kind === 'score').map(t => `<label class="f"><span>${esc(t.name)}${t.show === false ? ' (players don’t see it)' : ''}</span><input name="score-${esc(t.id)}" type="number" min="${esc(t.min ?? -10)}" max="${esc(t.max ?? 10)}" value="${esc(e.scores?.[t.id] ?? '')}" placeholder="0"></label>`).join('') : ''}
    <label class="f"><span>Also known as (comma separated; players never see these)</span><input name="aliases" value="${esc((e.aliases || []).join(', '))}"></label></div>
    <label class="f"><span>Summary (yours: players never see it)</span><textarea name="summary" rows="4">${esc(e.summary || '')}</textarea></label>
    <label class="f"><span>DM notes (never shown to players)</span><textarea name="notes" rows="3">${esc(e.notes || '')}</textarea></label>
@@ -1156,7 +1317,7 @@ function entryEditor(e) {
 }
 function entryView(e) {
   const facts = [...(e.history || [])].sort(byTime).reverse(), mine = notesAbout(e), first = e.firstSeen && sess(e.firstSeen);
-  const tags = [e.status && `<span class="tag ${esc(e.status)}">${esc(e.status)}</span>`, e.attitude && `<span class="tag ${esc(e.attitude)}">${esc(e.attitude)}</span>`, e.level && `<span class="tag">level ${esc(e.level)}</span>`, e.holder && `<span class="tag">held by ${esc(e.holder)}</span>`].filter(Boolean).join('');
+  const tags = [...Object.entries(e.scores || {}).filter(([k]) => trackOf(k)).map(([k, n]) => `<span class="tag ${n > 0 ? 'friendly' : n < 0 ? 'hostile' : ''}">${esc(trackOf(k).name)} ${esc(signed(n))}</span>`), e.status && `<span class="tag ${esc(e.status)}">${esc(e.status)}</span>`, e.attitude && `<span class="tag ${esc(e.attitude)}">${esc(e.attitude)}</span>`, e.level && `<span class="tag">level ${esc(e.level)}</span>`, e.holder && `<span class="tag">held by ${esc(e.holder)}</span>`].filter(Boolean).join('');
   return `<div style="display:grid;gap:14px"><article class="card" style="display:grid;gap:12px">
    <div class="row" style="justify-content:space-between"><span class="tag">${esc(TYPE1[e.type] || e.type)}</span><span class="tiny mu">${first ? `First met in <a href="#session-${esc(first.id)}">session ${esc(first.no)}</a>` : ''}</span></div>
    <h2 style="font-size:clamp(26px,3.4vw,36px)">${esc(e.name)}</h2>
@@ -1212,6 +1373,7 @@ function viewTable() {
     <label class="f"><span>Recap tone</span><input name="tone" value="${esc(c.tone || '')}" placeholder="vivid and faithful, like a good fantasy novel"></label>
     <label class="f"><span>How hard Claude thinks</span><select name="depth"><option value="">Standard (faster, uses less of your plan)</option><option value="deep"${c.depth === 'deep' ? ' selected' : ''}>Deeper (most capable model, slower)</option></select></label>
     <div class="row end"><button class="btn pri">Save</button></div></form>
+   ${tracksCard()}
    ${vaultCard()}
    ${S.fs ? recCard() : ''}
    ${shareCard()}
@@ -1443,7 +1605,7 @@ const sessLink = s => s?.vaultNote ? wl(s.vaultNote, sessLabel(s)) : s ? sessLab
 function tableBlock(e) {
   const h = [...(e.history || [])].sort(byTime); if (!h.length) return '';
   const link = wikiLinker(e.id);
-  const st = [e.status && `**Status:** ${e.status}`, e.attitude && `**Attitude:** ${e.attitude}`, e.level && `**Level:** ${e.level}`, e.holder && `**Held by:** ${e.holder}`, `**Players know it:** ${known(e) ? 'yes' : 'no'}`].filter(Boolean).join(' · ');
+  const st = [e.status && `**Status:** ${e.status}`, e.attitude && `**Attitude:** ${e.attitude}`, ...Object.entries(e.scores || {}).filter(([k]) => trackOf(k)).map(([k, n]) => `**${trackOf(k).name}:** ${signed(n)}`), e.level && `**Level:** ${e.level}`, e.holder && `**Held by:** ${e.holder}`, `**Players know it:** ${known(e) ? 'yes' : 'no'}`].filter(Boolean).join(' · ');
   return `<!-- session-scribe:start (Session Scribe writes this block; edit above it) -->\n## From the table\n${st}\n\n${h.map(x => { const s = sess(x.sid); return `- ${s ? `${sessLink(s)}${s.date ? ` (${s.date})` : ''}` : x.no != null ? `Session ${x.no}` : 'Between sessions'}${x.at ? ` ${hms(x.at)}` : ''}: ${x.kind === 'reveal' ? 'Spoiler learned: ' : ''}${link(String(x.text).replace(/\n+/g, ' '))}${x.hidden ? ' *(hidden from players)*' : ''}`; }).join('\n')}\n<!-- session-scribe:end -->\n`;
 }
 const withBlock = (text, block) => { const base = String(text).replace(BLOCK_RX, '\n').replace(/\s+$/, ''); return block ? `${base}\n\n${block}` : base + '\n'; };
@@ -1848,16 +2010,40 @@ async function replaceDialog(pre) {
 }
 async function editChange(id) {
   const c = S.changes.find(x => x.id === id);
+  if (TRACK_KINDS.includes(c.kind)) return editTrackChange(c);
   await modal(`<h2>Edit lore change</h2>
    <div class="grid2"><label class="f"><span>Entry</span><input id="en" value="${esc(c.entity)}" list="ents"><datalist id="ents">${S.ents.map(e => `<option value="${esc(e.name)}">`).join('')}</datalist></label>
    <label class="f"><span>Type</span><select id="ty">${Object.keys(TYPE1).map(t => `<option value="${t}"${t === c.type ? ' selected' : ''}>${TYPE1[t]}</option>`).join('')}</select></label>
-   <label class="f"><span>Change</span><select id="k">${Object.entries(KIND_LABEL).map(([k, l]) => `<option value="${k}"${k === c.kind ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+   <label class="f"><span>Change</span><select id="k">${Object.entries(KIND_LABEL).filter(([k]) => !TRACK_KINDS.includes(k)).map(([k, l]) => `<option value="${k}"${k === c.kind ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
    <label class="f"><span>New value</span><input id="v" value="${esc(c.value)}" placeholder="dead, friendly, 5, Kestrel…"></label></div>
    <label class="f"><span>What to write in the codex</span><textarea id="tx" rows="3">${esc(c.text)}</textarea></label>
    <div class="row end"><button class="btn" data-x>Cancel</button><button class="btn" id="sv">Save</button><button class="btn pri" id="ap">Save and apply</button></div>`, (mm, close) => {
     const get = () => { const name = $('#en', mm).value.trim(), e = S.ents.find(x => norm(x.name) === norm(name)); return {entity: name, entityId: e?.id || null, type: $('#ty', mm).value, kind: $('#k', mm).value, value: $('#v', mm).value.trim(), text: $('#tx', mm).value.trim()}; };
     $('#sv', mm).onclick = async () => { const v = get(); close(true); await save(`${P.changes(S.cid)}/${id}`, {...c, ...v}); };
     $('#ap', mm).onclick = async () => { const v = get(); close(true); await applyChange(id, v); };
+  });
+}
+async function editTrackChange(c) {
+  const sc = tracks().filter(t => t.kind === 'score'), pt = tracks().filter(t => t.kind !== 'score');
+  await modal(`<h2>Edit: ${esc(describe(c))}</h2>
+   ${c.kind === 'score' ? `<div class="grid2"><label class="f"><span>Who</span><input id="en" value="${esc(c.entity)}" list="ents"><datalist id="ents">${S.ents.map(e => `<option value="${esc(e.name)}">`).join('')}</datalist></label>
+     <label class="f"><span>Track</span><select id="tk">${sc.map(t => `<option value="${esc(t.id)}"${t.id === c.track ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label></div>` : ''}
+   ${c.kind === 'tally' ? `<div class="grid2"><label class="f"><span>Track</span><select id="tk">${pt.map(t => `<option value="${esc(t.id)}"${t.id === c.track ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}${c.track ? '' : `<option value="" selected>${esc(c.trackName)} (new)</option>`}</select></label>
+     <label class="f"><span>How</span><select id="op"><option value="add">Add or subtract</option><option value="set"${c.op === 'set' ? ' selected' : ''}>Set to</option></select></label></div>` : ''}
+   ${c.kind === 'item' ? `<label class="f"><span>What</span><input id="en" value="${esc(c.entity)}"></label>` : ''}
+   ${c.kind !== 'todo' ? `<label class="f"><span>${c.kind === 'tally' ? 'Amount' : c.kind === 'item' ? 'How many (negative when used up)' : 'Change (negative to lose standing)'}</span><input id="am" type="number" value="${esc(c.amount)}"></label>` : ''}
+   <label class="f"><span>${c.kind === 'todo' ? 'The reminder' : 'What to write down'}</span><textarea id="tx" rows="3">${esc(c.text)}</textarea></label>
+   <div class="row end"><button class="btn" data-x>Cancel</button><button class="btn" id="sv">Save</button><button class="btn pri" id="ap">Save and apply</button></div>`, (mm, close) => {
+    const get = () => {
+      const v = {text: $('#tx', mm).value.trim()}, am = $('#am', mm), en = $('#en', mm), tk = $('#tk', mm), op = $('#op', mm);
+      if (am) v.amount = toInt(am.value);
+      if (en) { v.entity = en.value.trim() || c.entity; if (c.kind === 'score') { const e = S.ents.find(x => norm(x.name) === norm(v.entity)); v.entityId = e?.id || null; } }
+      if (tk && tk.value) { v.track = tk.value; v.trackName = trackOf(tk.value)?.name || c.trackName; v.newTrack = null; }
+      if (op) v.op = op.value;
+      return v;
+    };
+    $('#sv', mm).onclick = async () => { const v = get(); close(true); const n = {...c, ...v}; upsert('changes', n); render(); await save(`${P.changes(S.cid)}/${c.id}`, n); };
+    $('#ap', mm).onclick = async () => { const v = get(); close(true); await applyChange(c.id, v); };
   });
 }
 async function playerDialog(id) {
@@ -2014,7 +2200,7 @@ ${me ? `The player you are helping is ${me.name}, who plays ${me.character || 'n
       execute: ({query}) => { const qn = norm(query), hits = N.list.filter(n => !qn || norm(`${n.title} ${n.body}`).includes(qn)).slice(0, 10); return hits.length ? hits.map(n => ({title: noteTitle(n), session: n.sid ? sess(n.sid)?.no ?? null : null, text: String(n.body).slice(0, 1500)})) : 'No matching notes'; }},
   ] : S.tools ? [
     {name: 'get_entry', description: 'Read one codex entry in full: summary, DM notes, secrets, what players know and its dated history. Input: the entry name.', inputSchema: {type: 'object', properties: {name: {type: 'string'}}, required: ['name']},
-      execute: ({name}) => { const e = findEntity(String(name)); if (!e) throw new Error('No entry by that name'); return {name: e.name, type: e.type, status: e.status, attitude: e.attitude, level: e.level, holder: e.holder, aliases: e.aliases, summary: e.summary, notes: e.notes, relations: e.relations, players_know_it: known(e), summary_for_players: e.pub?.summary || '', secrets: secretsOf(e).map(x => `${x.revealed ? `[revealed${x.revealed.no != null ? ' in session ' + x.revealed.no : ''}] ` : '[not revealed] '}${x.text}`), history: (e.history || []).map(h => `S${h.no} ${hms(h.at)}: ${h.text}${h.hidden ? ' (hidden from players)' : ''}`).slice(-30)}; }},
+      execute: ({name}) => { const e = findEntity(String(name)); if (!e) throw new Error('No entry by that name'); return {name: e.name, type: e.type, status: e.status, attitude: e.attitude, level: e.level, holder: e.holder, standing: Object.fromEntries(Object.entries(e.scores || {}).filter(([k]) => trackOf(k)).map(([k, n]) => [trackOf(k).name, n])), aliases: e.aliases, summary: e.summary, notes: e.notes, relations: e.relations, players_know_it: known(e), summary_for_players: e.pub?.summary || '', secrets: secretsOf(e).map(x => `${x.revealed ? `[revealed${x.revealed.no != null ? ' in session ' + x.revealed.no : ''}] ` : '[not revealed] '}${x.text}`), history: (e.history || []).map(h => `S${h.no} ${hms(h.at)}: ${h.text}${h.hidden ? ' (hidden from players)' : ''}`).slice(-30)}; }},
     {name: 'search_transcripts', description: 'Search every session transcript for words or a name. Returns up to 25 matching lines with session number, time and speaker.', inputSchema: {type: 'object', properties: {query: {type: 'string'}}, required: ['query']},
       execute: async ({query}) => { const qn = norm(query), out = []; for (const s of [...S.sessions].sort((a, b) => b.no - a.no)) { const ls = await loadLines(s.id), m = spkMap(s); for (const l of ls) if (norm(l.t).includes(qn)) { out.push(`S${s.no} ${hms(l.s)} ${spk(m, l.k).label}: ${l.t.slice(0, 300)}`); if (out.length >= 25) return out; } } return out.length ? out : 'No matches'; }},
     {name: 'get_recap', description: 'Read the full recap, beats and open threads of one session. Input: the session number.', inputSchema: {type: 'object', properties: {number: {type: 'number'}}, required: ['number']},
@@ -2151,8 +2337,14 @@ document.addEventListener('click', async e => {
   if (d.edit) return editChange(d.edit);
   if (d.fix !== undefined) return replaceDialog(sess(S.arg).nameFixes[+d.fix]);
   if (d.editp) return playerDialog(d.editp);
+  if (d.deltrack) {
+    const t = trackOf(d.deltrack); if (!t) return;
+    if (!await confirmBox(`Remove the ${t.name} track?`, t.kind === 'score' ? `Every entry's ${t.name} number goes with it. Its history lines stay.` : `Its count goes with it. Its history in Lore changes stays.`, 'Remove', true)) return;
+    const r = readTracks($('#tracksForm')); S.dirty = false; r.tracks = r.tracks.filter(x => x.id !== t.id); delete r.party.tally[t.id];
+    await saveParty(r); return render();
+  }
   if (d.bulk) {
-    const [mode, sid] = d.bulk.split(':'), list = pending().filter(c => (!sid || c.sid === sid) && (mode === 'all' || c.callout));
+    const [mode, sid] = d.bulk.split(':'), list = pending().filter(c => (!sid || c.sid === sid) && (mode === 'all' || c.callout)).sort(byTime); // in the order they happened
     if (!list.length) return toast('Nothing to apply.');
     t.disabled = true; for (const c of list) await applyChange(c.id); return toast(`Applied ${list.length} change${list.length === 1 ? '' : 's'}.`);
   }
@@ -2196,6 +2388,7 @@ document.addEventListener('click', async e => {
     case 'journal': return journal(S.arg, t);
     case 'install': return installApp();
     case 'audioFind': return audioFind(t);
+    case 'addTrack': { const f = $('#tracksForm'), r = readTracks(f); S.dirty = false; r.tracks.push({id: 't-' + uid(), name: 'New track', kind: 'counter', show: true}); await saveParty(r); render(); return $(`[name="name-${r.tracks.at(-1).id}"]`)?.select(); }
     case 'audioOff': return unloadAudio();
     case 'vaultSync': return syncVault();
     case 'vaultReview': return reviewNotes(V.newNotes);
@@ -2267,6 +2460,7 @@ document.addEventListener('submit', async e => {
     await patch(P.camp(S.cid), d); render(); return toast('Saved.');
   }
   if (f.id === 'askForm') { const q = str('q'); S.askDraft = ''; return ask(q); }
+  if (f.id === 'tracksForm') { const r = readTracks(f); S.dirty = false; if (await saveParty(r)) toast('Tracks saved.'); return render(); }
   if (f.id === 'audioForm') {
     const audioDir = str('dir').replace(/[\\/]+$/, ''); S.dirty = false;
     S.camp = {...S.camp, audioDir}; upsert('camps', S.camp); await patch(P.camp(S.cid), {audioDir});
@@ -2297,7 +2491,7 @@ document.addEventListener('input', e => {
   if (t.id === 'cq') { S.cf.q = t.value; clearTimeout(S.cqT); S.cqT = setTimeout(() => render(true), 250); return; }
   if (t.id === 'askQ') { S.askDraft = t.value; return; }
   if (t.id === 'nq') { S.nf.q = t.value; clearTimeout(S.nqT); S.nqT = setTimeout(() => render(true), 250); return; }
-  if (['meSel', 'shareTr', 'notesIn', 'vaultDir', 'vaultSess', 'audioIn', 'audFollow'].includes(t.id)) return;
+  if (['meSel', 'shareTr', 'notesIn', 'vaultDir', 'vaultSess', 'audioIn', 'audFollow'].includes(t.id) || t.dataset.todo) return;
   if (t.matches('input,textarea,select')) S.dirty = true; // an unsaved edit: snapshots wait until it is saved or left
 });
 document.addEventListener('change', async e => {
@@ -2316,6 +2510,7 @@ document.addEventListener('change', async e => {
   }
   if (t.id === 'restore' && t.files[0]) return restore(t.files[0]);
   if (t.id === 'meSel') return setMe(t.value);
+  if (t.dataset.todo) { const p = partyCopy(); p.todo = p.todo.map(x => x.id === t.dataset.todo ? {...x, done: true} : x); await saveParty({party: p}); toast('Ticked off.'); return render(); }
   if (t.id === 'audioIn' && t.files.length) { const f = t.files[0]; t.value = ''; return setAudio(S.arg, f, f.name); }
   if (t.id === 'vaultSess') { const vault = {...S.camp.vault, sessions: t.checked}; S.camp = {...S.camp, vault}; upsert('camps', S.camp); await patch(P.camp(S.cid), {vault}); if (t.checked) syncVault({review: false}); return; }
   if (t.id === 'vaultDir' && t.files.length) { const fs = [...t.files]; t.value = ''; return importVaultFiles(fs); }

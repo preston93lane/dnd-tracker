@@ -57,7 +57,7 @@ input,select,textarea{background:#101216;border:1px solid var(--line);border-rad
 <section id="t-spell" class="tab"><div class="tools"><label class="btn">📁 Import spell JSON<input type="file" accept=".json" hidden data-imp="spell"></label></div><div id="bs"></div></section>
 <section id="t-hb" class="tab"><div class="tools"><button class="pri" data-a="hbdl">⬇ Download homebrew-monsters.json</button><button data-a="hbcp">📋 Copy entries</button><span class="mu">Copied entries paste straight into the array in all-monsters.json.</span></div>
  <div id="hbl"></div><h3>Monster editor</h3><div id="hbf"></div></section>
-<section id="t-party" class="tab"><div id="pt"></div></section>
+<section id="t-party" class="tab"><div class="tools"><button id="bkdl">⬇ Export backup</button><label class="btn">📁 Import backup<input type="file" accept=".json" hidden data-imp="backup"></label><span class="mu">Parties, tracker board, saved encounters and homebrew. Use this to move data to another browser or app.</span></div><div id="pt"></div></section>
 <section id="t-loot" class="tab"><div class="tools" id="lb"></div><div class="tools"><button class="dg" data-l="clear">Clear</button><button data-l="copy">📋 Copy for Obsidian</button></div><div id="ld"></div></section>
 </main><div id="msg" hidden></div>
 <script src="loot-tables.js"></script>
@@ -284,7 +284,18 @@ $('#t-loot').addEventListener('click',e=>{const b=e.target.closest('button');if(
 const tab=t=>{$$('.tab').forEach(s=>s.classList.toggle('on',s.id=='t-'+t));$$('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t==t));if(t=='party')partyTab()};
 $('nav').onclick=e=>{const b=e.target.closest('button');if(b)tab(b.dataset.t)};
 const refreshAll=()=>{BM.refresh();BS.refresh();hbDraw();hbForm();encDraw();lootDraw()};
+/* ---------- backup: export/import of all user data (parties, board, encounters, homebrew) ---------- */
+const backupDL=async()=>{const b={app:'dmscreen-backup',v:1,at:new Date().toISOString(),parties:await parties(),enc:await encs(),hb:raw.hb,board:{...S,board:strip(S.board)}},txt=JSON.stringify(b,null,2),name='dm-screen-backup-'+b.at.slice(0,10)+'.json';
+ if(window.top!==window)return copy(txt,'Backup JSON copied');const l=document.createElement('a');l.href=URL.createObjectURL(new Blob([txt],{type:'application/json'}));l.download=name;l.click();setTimeout(()=>URL.revokeObjectURL(l.href),1000)};
+async function restoreBackup(f){try{const b=JSON.parse(await f.text());
+ if(!b||b.app!=='dmscreen-backup'||typeof b.parties!=='object'||typeof b.enc!=='object'||!Array.isArray(b.hb)||!b.board||!Array.isArray(b.board.board))throw new Error('not a DM Screen backup file');
+ if(!(await ask('Restore backup from '+(b.at||'unknown date')+'?',[],'Replace my data')))return;
+ await set('parties',b.parties);await set('enc',b.enc);raw.hb=b.hb;await set('hb',raw.hb);reindex();
+ S={board:b.board.board,active:b.board.active??-1,round:b.board.round??1};hydrate(S.board);await set('board',{...S,board:strip(S.board)});
+ refreshAll();render();partyTab();toast('Backup restored')}catch(err){toast('Restore failed: '+err.message)}}
+$('#bkdl').onclick=backupDL;
 document.addEventListener('change',async e=>{const k=e.target.dataset?.imp,f=e.target.files?.[0];if(!k||!f)return;
+ if(k=='backup')return restoreBackup(f).finally(()=>e.target.value='');
  try{const txt=(await f.text()).trim();if(txt[0]=='<')return toast('That is a web page, not raw JSON');const list=arr(JSON.parse(txt));
   const hb=k=='mon'?list.filter(x=>x.document__slug=='homebrew'):[],rest=k=='mon'?list.filter(x=>x.document__slug!='homebrew'):list;
   const n=merge(k,rest);raw.hb=(()=>{const m=new Map(raw.hb.map(x=>[key(x),x]));hb.forEach(x=>m.set(key(x),x));return[...m.values()]})();

@@ -76,7 +76,7 @@ recording ──► pipeline (local, free) ──► transcript.json ──► a
 - **Lore changes**: everything waiting for your nod, and recently applied changes with undo.
 - **Ask**: questions about the campaign, answered from the codex, recaps and transcripts, with
   session references.
-- **Table**: players and their voiceprints, campaign settings, and which Claude model answered last. Every Claude feature runs on Claude Haiku 5.5, for the DM and players alike, so it uses as little of anyone's Claude plan as possible.
+- **Table**: players and their voiceprints, campaign settings, and which Claude model answered last. The session recap runs on Claude Opus 5.5 (medium effort to read the transcript, high to write); every other Claude feature runs on Claude Haiku 5.5, for the DM and players alike, so it uses as little of anyone's Claude plan as possible.
   Exports: an Obsidian vault (.zip), a full backup (.json), and voices.json for the pipeline.
 
 Everything lives in the artifact's database, under `campaigns/<id>/…`. (The sample campaign

@@ -324,13 +324,15 @@ async function rewriteLines(sid, fn) { // fn(lines) -> lines, saved back chunk b
 
 /* ======================================================================= Claude */
 const tier = () => S.camp?.depth === 'deep' ? 'complex' : 'default';
-// Every Claude call runs on Claude Haiku 5.5, so it uses as little of each person's Claude plan as possible.
-// Quick jobs (and Ask) think a little; recaps and other reading jobs think a bit more. If a viewer cannot use
-// Haiku 5.5, the call falls back to the quick tier, the cheapest there is. S.model says what last answered.
-const HAIKU = 'claude-haiku-5-5';
+// Every Claude call runs on Claude Haiku 5.5, so it uses as little of each person's Claude plan as possible,
+// except the DM's session recap, which runs on Claude Opus 5.5 (opts.recap = its effort: 'medium' or 'high').
+// Quick jobs (and Ask) think a little; other reading jobs think a bit more. If a viewer cannot use the named
+// model, the call falls back to the cheapest tier (the most capable for a recap). S.model says what last answered.
+const HAIKU = 'claude-haiku-5-5', OPUS = 'claude-opus-5-5', MODEL_NAME = {[HAIKU]: 'Claude Haiku 5.5', [OPUS]: 'Claude Opus 5.5'};
 function pinHaiku(s) {
-  const o = (opts = {}) => ({...opts, model: HAIKU, modelTier: 'quick', effort: opts.modelTier === 'quick' ? 'low' : 'medium'});
-  const f = async (input, opts) => { const r = await s(input, o(opts)); S.model = r.modelApplied === HAIKU ? 'Claude Haiku 5.5' : `the ${r.modelTierApplied || 'quick'} tier (Haiku 5.5 was not available)`; return r; };
+  const o = ({recap, ...opts} = {}) => recap ? {...opts, model: OPUS, modelTier: 'complex', effort: recap}
+    : {...opts, model: HAIKU, modelTier: 'quick', effort: opts.modelTier === 'quick' ? 'low' : 'medium'};
+  const f = async (input, opts) => { const r = await s(input, o(opts)); S.model = MODEL_NAME[r.modelApplied] || `the ${r.modelTierApplied || 'quick'} tier (the model asked for was not available)`; return r; };
   f.json = (input, opts) => s.json(input, o(opts));
   f.limits = () => s.limits();
   return f;
@@ -473,7 +475,7 @@ async function analyze(sid) {
   const step = (i, st) => { S.job.steps[i].st = st; paintJob(); };
   try {
     const notes = new Array(parts.length); let next = 0;
-    const opts = () => ({signal: ctl.signal, modelTier: tier(), ...(rewrite ? {cache: false} : {})});
+    const opts = (effort = 'medium') => ({signal: ctl.signal, recap: effort, ...(rewrite ? {cache: false} : {})});
     const worker = async () => { while (next < parts.length && !ctl.signal.aborted) { const i = next++; step(i, 'go'); const r = await S.sample.json(partPrompt(s, i, parts.length, parts[i], brief), opts()); notes[i] = r && typeof r === 'object' && !Array.isArray(r) ? r : {}; step(i, 'ok'); } };
     try { await Promise.all([worker(), worker()]); } catch (e) { ctl.abort(); throw e; }
     const talk = {}; use.forEach(l => talk[l.k] = (talk[l.k] || 0) + (l.e - l.s));
@@ -482,12 +484,12 @@ async function analyze(sid) {
     const prevS = S.sessions.filter(x => x.no < s.no && x.recap?.short).sort((a, b) => b.no - a.no)[0];
     const ns = parts.length, ss = S.job.steps.length - 1;
     step(ns, 'go');
-    const syn = await S.sample.json(synthPrompt(s, notes, stats, prevS ? `${prevS.recap.short}` : ''), {...opts(), onText: ({text}) => { if (S.job) { S.job.chars = text.length; paintJob(); } }});
+    const syn = await S.sample.json(synthPrompt(s, notes, stats, prevS ? `${prevS.recap.short}` : ''), {...opts('high'), onText: ({text}) => { if (S.job) { S.job.chars = text.length; paintJob(); } }});
     step(ns, 'ok');
     let reveals = [];
     if (open.length) { // a separate, DM-only question: the recap above was written without the secrets
       step(ns + 1, 'go');
-      try { reveals = await S.sample.json(revealPrompt(s, notes, open), opts()); } catch (e) { if (e?.code === 'cancelled') throw e; }
+      try { reveals = await S.sample.json(revealPrompt(s, notes, open), opts('high')); } catch (e) { if (e?.code === 'cancelled') throw e; }
       step(ns + 1, 'ok');
     }
     step(ss, 'go');
@@ -1407,7 +1409,7 @@ function viewTable() {
    <form class="card" id="campForm" style="display:grid;gap:12px"><h2>Campaign</h2>
     <div class="grid2"><label class="f"><span>Name</span><input name="name" value="${esc(c.name)}" required></label><label class="f"><span>Game system</span><input name="system" value="${esc(c.system || '')}"></label></div>
     <label class="f"><span>Recap tone</span><input name="tone" value="${esc(c.tone || '')}" placeholder="vivid and faithful, like a good fantasy novel"></label>
-    <p class="sm mu">Claude model: every Claude feature runs on Claude Haiku 5.5, for you and your players, so it uses as little of anyone's Claude plan as possible.${S.model ? ` Last answer came from ${esc(S.model)}.` : ''}</p>
+    <p class="sm mu">Claude model: the session recap runs on Claude Opus 5.5, reading the transcript at medium effort and writing at high. Every other Claude feature runs on Claude Haiku 5.5, for you and your players, so it uses as little of anyone's Claude plan as possible.${S.model ? ` Last answer came from ${esc(S.model)}.` : ''}</p>
     <div class="row end"><button class="btn pri">Save</button></div></form>
    ${tracksCard()}
    ${vaultCard()}

@@ -115,6 +115,28 @@ def model_path(key: str) -> Path:
 
 
 # ----------------------------------------------------------------------------- audio
+def write_mix(files, out: Path, src: Path):
+    """One file to listen along with, for multi-track recordings: every track mixed to mono AAC.
+    The app plays it from the DM's computer at each timestamp; the tracks start together, so times match."""
+    if not shutil.which("ffmpeg"):
+        log("  (no ffmpeg: skipped the combined file for listening along)")
+        return None
+    out.mkdir(parents=True, exist_ok=True)
+    name = f"{src.stem if src.suffix else src.name} - mix.m4a"
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
+    for f in files:
+        cmd += ["-i", str(f)]
+    mix = f"amix=inputs={len(files)}:duration=longest:dropout_transition=0"
+    for flt in (mix + ":normalize=0", mix):  # normalize=0 keeps quiet players audible; older ffmpeg lacks it
+        r = subprocess.run(cmd + ["-filter_complex", flt, "-ac", "1", "-c:a", "aac", "-b:a", "64k", str(out / name)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if r.returncode == 0:
+            log(f"  Wrote {out / name} to listen along with in the app")
+            return name
+    log("  (could not mix the tracks for listening along: " + r.stderr.decode(errors="replace").strip()[:200] + ")")
+    return None
+
+
 def load_audio(path: Path) -> np.ndarray:
     """Decode any audio/video file to 16 kHz mono float32 using ffmpeg (or PyAV as a fallback)."""
     if shutil.which("ffmpeg"):
@@ -477,7 +499,8 @@ def finish(src: Path, duration: float, raw_lines, spk_spans, eng: Engines, a_by_
     doc = {
         "format": FORMAT,
         "source": {"file": src.name, "duration": round(duration, 1), "engine": engine_note,
-                   "created": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")},
+                   "created": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                   **({"listen": args.listen} if getattr(args, "listen", None) else {})},
         "voiceprintModel": None if args.no_voiceprints else eng.emb_name,
         "speakers": speakers,
         "segments": lines,
@@ -530,6 +553,7 @@ def cmd_transcribe(args):
             raw += [{"s": s, "e": e, "k": name, "t": t} for (s, e), t in zip(wins, texts)]
             spans[name] = vs
             tracks[name] = a
+        args.listen = write_mix(files, Path(args.out), src)
         return finish(src, dur, raw, spans, eng, lambda k: tracks[k], args,
                       f"local · {args.asr} · one track per speaker")
     if files:
@@ -619,6 +643,7 @@ def cmd_pack(args):
     session = {
         "id": sid, "no": args.number, "title": args.title or "", "date": args.date or dt.date.today().isoformat(),
         "duration": doc["source"]["duration"], "file": doc["source"]["file"], "engine": doc["source"]["engine"],
+        **({"listen": doc["source"]["listen"]} if doc["source"].get("listen") else {}),
         "voiceprintModel": doc.get("voiceprintModel"), "speakers": speakers, "chunks": len(chunks),
         "lines": len(segs), "status": "transcribed", "created": int(time.time() * 1000), "transcribed": doc["source"]["created"],
         "ribbon": ribbon(segs, [sp["key"] for sp in doc["speakers"]], doc["source"]["duration"]),

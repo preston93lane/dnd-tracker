@@ -237,7 +237,7 @@ function parseTranscript(text) {
   text = String(text || '').replace(/^﻿/, '');
   try {
     const j = JSON.parse(text);
-    if (j && j.format === 'scribe-transcript/1') return {speakers: j.speakers, lines: j.segments, duration: j.source?.duration, file: j.source?.file, engine: j.source?.engine, voiceprintModel: j.voiceprintModel};
+    if (j && j.format === 'scribe-transcript/1') return {speakers: j.speakers, lines: j.segments, duration: j.source?.duration, file: j.source?.file, listen: j.source?.listen, engine: j.source?.engine, voiceprintModel: j.voiceprintModel};
     const segs = Array.isArray(j) ? j : j.segments || j.utterances || j.results || [];
     if (segs.length) {
       const rows = segs.map(x => ({s: x.start ?? x.s ?? null, e: x.end ?? x.e ?? null, who: String(x.speaker ?? x.spk ?? x.k ?? x.name ?? 'Speaker'), t: String(x.text ?? x.t ?? x.transcript ?? '').trim()})).filter(r => r.t);
@@ -288,7 +288,7 @@ async function storeSession({no, date, title, parsed}) {
     return o;
   });
   const total = parsed.duration || (lines.length ? lines[lines.length - 1].e : 0);
-  const doc = {id: sid, no: +no || S.sessions.length + 1, title: title || '', date: date || today(), duration: total, file: parsed.file || '', engine: parsed.engine || '',
+  const doc = {id: sid, no: +no || S.sessions.length + 1, title: title || '', date: date || today(), duration: total, file: parsed.file || '', ...(parsed.listen ? {listen: parsed.listen} : {}), engine: parsed.engine || '',
     voiceprintModel: parsed.voiceprintModel || null, speakers, chunks: chunks.length, lines: lines.length, status: speakers.every(s => s.playerId) ? 'named' : 'transcribed',
     ribbon: ribbonOf(lines, keys, total), created: Date.now()};
   for (let i = 0; i < chunks.length; i++) if (!await save(`${P.chunks(S.cid, sid)}/${String(i).padStart(3, '0')}`, {i, lines: chunks[i]})) return null;
@@ -917,7 +917,8 @@ function render(force) {
     if (el && !el.disabled) { el.focus({preventScroll: true}); try { if (keep.s != null) el.setSelectionRange(keep.s, keep.e); } catch {} }
   }
   paintJob();
-  if (S.view === 'session' && S.camp) fillTranscript();
+  if (S.view === 'session' && S.camp) fillTranscript().then(() => follow(true));
+  paintAudio();
 }
 const upsert = (key, doc) => { const i = S[key].findIndex(x => x.id === doc.id); if (i < 0) S[key] = [...S[key], doc]; else S[key] = S[key].map(x => x.id === doc.id ? doc : x); };
 const drop = (key, id) => { S[key] = S[key].filter(x => x.id !== id); };
@@ -981,7 +982,7 @@ function viewSession() {
     return `<div class="shead"><div class="tiny mu"><a href="#chronicle">Chronicle</a> · Session ${esc(s.no ?? '?')} · ${esc(niceDate(s.date))} · ${esc(dur(s.duration))}</div>
      <h1 style="margin-top:6px">${esc(s.title || 'Untitled session')}</h1>
      <div style="margin-top:12px">${ribbonSvg(s, true, hasT)}<div class="legend">${Object.values(m).filter(x => !x.ignore).map(x => `<span><i class="dot" style="background:${pig(x.color)}"></i>${esc(x.label)}</span>`).join('')}</div></div>
-     <div class="row" style="margin-top:14px">${s.recap?.text ? `<button class="btn" data-a="copyRecap">Copy the recap</button>` : ''}${S.sample && s.recap?.text ? `<button class="btn" data-a="journal">Write my journal entry</button>` : ''}<a class="btn ghost" href="#notes">My notes</a></div>
+     <div class="row" style="margin-top:14px">${s.recap?.text ? `<button class="btn" data-a="copyRecap">Copy the recap</button>` : ''}${S.sample && s.recap?.text ? `<button class="btn" data-a="journal">Write my journal entry</button>` : ''}${listenCtl(s)}<a class="btn ghost" href="#notes">My notes</a></div>
      <div class="stabs">${hasT ? [['recap', 'Recap'], ['transcript', 'Transcript']].map(([k, l]) => `<button data-stab="${k}" class="${S.stab === k ? 'on' : ''}">${l}</button>`).join('') : ''}</div></div>
      <div class="pane">${S.stab === 'transcript' ? paneTranscript(s, m) : paneRecap(s, m)}</div>`;
   }
@@ -993,6 +994,7 @@ function viewSession() {
    <div class="row" style="margin-top:14px"><button class="btn" data-a="who">Who's who</button>
    <button class="btn pri" data-a="analyze" ${job || S.job ? 'disabled' : ''}>${s.status === 'analyzed' ? 'Rewrite with Claude' : 'Write the recap with Claude'}</button>
    ${s.recap?.text ? `<button class="btn" data-a="copyRecap">Copy recap for players</button>` : ''}
+   ${listenCtl(s)}
    ${s.shared && shareOn() ? `<button class="btn" data-a="unshareSess" title="Your players can read this session. Click to stop sharing it.">Shared with players ✓</button><button class="btn ghost" data-a="previewSess">See it as a player</button>` : `<button class="btn" data-a="shareSess">Share with players</button>`}
    <button class="btn ghost dg" data-a="delSession">Delete session</button></div>
    ${job ? `<div class="card" style="margin-top:14px"><div class="row" style="justify-content:space-between"><h3>Claude is reading the session</h3><button class="btn small" data-a="stop">Stop</button></div><div id="job" style="margin-top:10px"></div></div>` : ''}
@@ -1211,6 +1213,7 @@ function viewTable() {
     <label class="f"><span>How hard Claude thinks</span><select name="depth"><option value="">Standard (faster, uses less of your plan)</option><option value="deep"${c.depth === 'deep' ? ' selected' : ''}>Deeper (most capable model, slower)</option></select></label>
     <div class="row end"><button class="btn pri">Save</button></div></form>
    ${vaultCard()}
+   ${S.fs ? recCard() : ''}
    ${shareCard()}
    <section class="card"><div class="row" style="justify-content:space-between"><h2>Players</h2><button class="btn small" data-a="addPlayer">Add player</button></div>
     <div class="list" style="margin-top:12px">${S.players.map(p => `<div class="row" style="justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:10px"><span class="row" style="gap:10px"><i class="dot" style="background:${pig(p.color)};width:16px;height:16px"></i><span><b>${esc(p.name)}</b>${p.role === 'dm' ? ' · DM' : p.character ? ` · ${esc(p.character)}` : ''}<br><span class="tiny mu">${p.voice?.embedding ? `Voice known from ${esc(p.voice.n)} session${p.voice.n === 1 ? '' : 's'}` : 'Voice not learned yet'}</span></span></span><button class="btn small" data-editp="${esc(p.id)}">Edit</button></div>`).join('') || '<p class="mu">No players yet.</p>'}</div></section>
@@ -1345,7 +1348,7 @@ async function walkVault(root) {
   for (let i = 0; i < out.length; i += 16) files.push(...await Promise.all(out.slice(i, i + 16).map(async rel => { try { return {rel, mtime: (await S.fs.stat(`${root}/${rel}`)).mtimeMs}; } catch { return null; } })));
   return files.filter(Boolean);
 }
-const fsErr = e => { const m = String(e?.message || e); return /^EPERM/.test(m) ? 'Session Scribe was not allowed to read your files. Allow it in the app’s Permissions, then try again.' : /^ENOENT/.test(m) ? 'There is no folder at that path.' : /^ENOSYS/.test(m) ? 'Reading files is turned off on this computer.' : `Could not reach the vault (${m.split(':')[0]}).`; };
+const fsErr = (e, what = 'the vault') => { const m = String(e?.message || e); return /^EPERM/.test(m) ? 'Session Scribe was not allowed to read your files. Allow it in the app’s Permissions, then try again.' : /^ENOENT/.test(m) ? 'There is no folder at that path.' : /^ENOSYS/.test(m) ? 'Reading files is turned off on this computer.' : `Could not reach ${what} (${m.split(':')[0]}).`; };
 const setV = t => { V.state = t; const el = $('#vaultState'); if (el) el.textContent = t; };
 async function syncVault({review = true, quiet = false} = {}) {
   if (!S.fs || !vroot() || S.player) return;
@@ -1579,6 +1582,80 @@ function vaultCard() {
    <div class="row"><label class="btn pri">Import from your vault folder<input type="file" id="vaultDir" webkitdirectory multiple hidden></label>${match}</div>
    <p class="tiny mu" style="margin:0">${linked ? `${linked} entries come from your vault. ` : ''}To keep codex and vault in step both ways, with each session written into your notes, ${V.install === 'available' ? '<button class="linkbtn" data-a="install">install Session Scribe as a desktop app</button>' : 'install Session Scribe as a desktop app from the Claude desktop app'}.</p></section>`;
 }
+
+/* ======================================================================= listening along */
+// The recording stays on the DM's computer: a picked file plays straight from disk, and in the desktop app a
+// recordings folder lets the app find each session's file by name. Nothing is uploaded or stored.
+const AU = {sid: null, url: null, name: ''};
+const AUDIO_RX = /\.(m4a|mp3|wav|ogg|oga|opus|flac|aac|webm|mp4|m4v|mov|mkv)$/i;
+const MIME = {m4a: 'audio/mp4', mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac', aac: 'audio/aac', webm: 'audio/webm', mkv: 'video/x-matroska'};
+function setAudio(sid, blob, name) {
+  if (AU.url) URL.revokeObjectURL(AU.url);
+  Object.assign(AU, {sid, name, url: URL.createObjectURL(blob)});
+  const a = $('#aud'); a.src = AU.url; $('#audName').textContent = name;
+  a.onloadedmetadata = () => { const s = sess(sid); if (s?.duration && isFinite(a.duration) && Math.abs(a.duration - s.duration) > Math.max(10, s.duration * .01)) toast(`This recording is ${dur(a.duration)} long, but the transcript is ${dur(s.duration)}. If it isn't the file that was transcribed, the times won't line up.`, 9000); };
+  if (!S.player && sess(sid) && sess(sid).audioName !== name) patch(`${P.sessions(S.cid)}/${sid}`, {audioName: name});
+  render();
+}
+function unloadAudio() {
+  const a = $('#aud'); a.pause(); a.removeAttribute('src'); a.load();
+  if (AU.url) URL.revokeObjectURL(AU.url);
+  Object.assign(AU, {sid: null, url: null, name: ''}); render();
+}
+function playAt(t) { const a = $('#aud'); if (!AU.url) return; a.currentTime = Math.max(0, t - 2); a.play().catch(() => {}); }
+const recNames = s => [...new Set([s.audioName, s.listen, s.file].filter(Boolean).map(String))];
+async function findRecording(s) {
+  const root = String(S.camp?.audioDir || '').trim().replace(/[\\/]+$/, ''); if (!S.fs || !root) return null;
+  const want = recNames(s).map(n => n.toLowerCase()), stems = want.map(n => n.replace(/\.[^.]+$/, ''));
+  const dirs = ['']; let seen = 0;
+  while (dirs.length && seen < 5000) {
+    const d = dirs.shift(); let list;
+    try { list = await S.fs.readdir(d ? `${root}/${d}` : root); } catch (e) { if (!d) throw e; continue; }
+    for (const x of list) {
+      seen++; const rel = d ? `${d}/${x.name}` : x.name, n = x.name.toLowerCase();
+      if (x.isDirectory && !x.name.startsWith('.') && rel.split('/').length < 4) dirs.push(rel);
+      else if (x.isFile && AUDIO_RX.test(n) && (want.includes(n) || stems.includes(n.replace(/\.[^.]+$/, '')))) return `${root}/${rel}`;
+    }
+  }
+  return null;
+}
+async function audioFind(btn) {
+  const s = sess(S.arg); if (!s || !S.fs) return;
+  btn.disabled = true; btn.textContent = 'Looking for the recording…';
+  try {
+    const path = await findRecording(s);
+    if (!path) return toast(`No ${recNames(s).join(' or ') || 'recording for this session'} in your recordings folder. Use “Pick the recording…” instead.`, 8000);
+    if ((await S.fs.stat(path)).size > 2 * 1024 ** 3) return toast('That recording is over 2 GB. Use “Pick the recording…” instead.', 8000);
+    btn.textContent = 'Opening the recording…';
+    const bytes = await S.fs.readFile(path), name = path.split('/').pop();
+    setAudio(s.id, new Blob([bytes], {type: MIME[name.split('.').pop().toLowerCase()] || 'audio/mp4'}), name);
+  } catch (e) { toast(/^EFBIG/.test(String(e?.message)) ? 'That recording is too big for the app to open by itself. Use “Pick the recording…” instead.' : fsErr(e, 'your recordings folder'), 8000); }
+  finally { if (btn.isConnected) { btn.disabled = false; btn.textContent = 'Listen along'; } }
+}
+const listenCtl = s => {
+  if (AU.sid === s.id) return `<span class="tag completed" title="${esc(AU.name)}">♪ Listening along</span><button class="btn ghost small" data-a="audioOff">Unload the recording</button>`;
+  const find = S.fs && S.camp?.audioDir;
+  return `${find ? '<button class="btn" data-a="audioFind">Listen along</button>' : ''}<label class="btn${find ? ' ghost' : ''}" title="Play the recording from any timestamp. It stays on this computer.">${find ? 'Pick the recording…' : 'Listen along'}<input type="file" id="audioIn" accept="audio/*,video/*" hidden></label>`;
+};
+function paintAudio() {
+  const bar = $('#audioBar'); if (!bar) return;
+  const on = !!AU.url && S.view === 'session' && S.arg === AU.sid;
+  bar.hidden = !on; document.body.classList.toggle('has-audio', on);
+  if (!on) $('#aud').pause(); else follow(true);
+}
+function follow(force) { // marks the line being heard; scrolls to it while playing, if asked
+  const a = $('#aud'); if (!AU.url || S.view !== 'session' || S.arg !== AU.sid) return;
+  const rows = $$('#lines .ln'); if (!rows.length) return;
+  const t = a.currentTime; let lo = 0, hi = rows.length - 1, k = -1;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (+rows[mid].dataset.s <= t + .25) { k = mid; lo = mid + 1; } else hi = mid - 1; }
+  const row = rows[k]; if (!row || (row.classList.contains('now') && !force)) return;
+  $$('#lines .ln.now').forEach(x => x.classList.remove('now')); row.classList.add('now');
+  if (!a.paused && !force && $('#audFollow')?.checked) { const r = row.getBoundingClientRect(); if (r.top < 80 || r.bottom > innerHeight - 100) row.scrollIntoView({block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'}); }
+}
+$('#aud')?.addEventListener('timeupdate', () => follow(false));
+const recCard = () => `<section class="card" style="display:grid;gap:12px"><h2>Session recordings</h2>
+   <p class="sm" style="margin:0">Where you keep game-night recordings. <b>Listen along</b> on a session finds its recording here by file name, so you don't pick it each time. Recordings stay on this computer.</p>
+   <form id="audioForm" class="row" style="align-items:end"><label class="f" style="flex:1"><span>Recordings folder</span><input name="dir" value="${esc(S.camp.audioDir || '')}" placeholder="~/Music/Game night" autocomplete="off"></label><button class="btn">Save</button></form></section>`;
 
 /* ======================================================================= desktop app */
 function drawIcon() {
@@ -2056,11 +2133,11 @@ document.addEventListener('click', async e => {
   if (d.spk !== undefined && t.closest('#view')) { S.tf.spk = d.spk; return fillTranscript().then(() => $$('[data-spk]').forEach(c => c.classList.toggle('on', c.dataset.spk === S.tf.spk))); }
   if (d.ct) { S.cf.type = d.ct; return render(true); }
   if (d.q) return ask(d.q);
-  if (d.jump !== undefined) return jumpTo(+d.jump);
+  if (d.jump !== undefined) { if (AU.url && AU.sid === S.arg) playAt(+d.jump); return jumpTo(+d.jump); }
   if (d.go) { const sid = d.go; S.stab = 'transcript'; S.tf = {q: '', spk: ''}; S.pendingJump = +d.t; if (S.view === 'session' && S.arg === sid) return render(true); location.hash = 'session-' + sid; return; }
   if (d.editn) return noteDialog(d.editn);
   if (S.player) { // the party's view: reading, notes and Claude; nothing here writes the DM's records
-    if (!['copyRecap', 'obsidian', 'clearAsk', 'stopAsk', 'newNote', 'notesMd', 'moveNotes', 'journal', 'previewOff'].includes(d.a)) return;
+    if (!['copyRecap', 'obsidian', 'clearAsk', 'stopAsk', 'newNote', 'notesMd', 'moveNotes', 'journal', 'previewOff', 'audioOff', 'audioFind'].includes(d.a)) return;
   }
   const fid = () => $('#entryForm')?.dataset.id;
   if (d.reveal) return revealDialog(fid(), d.reveal);
@@ -2118,6 +2195,8 @@ document.addEventListener('click', async e => {
     case 'moveNotes': t.disabled = true; return moveLocalNotes();
     case 'journal': return journal(S.arg, t);
     case 'install': return installApp();
+    case 'audioFind': return audioFind(t);
+    case 'audioOff': return unloadAudio();
     case 'vaultSync': return syncVault();
     case 'vaultReview': return reviewNotes(V.newNotes);
     case 'vaultMatch': return matchVault(t);
@@ -2188,6 +2267,11 @@ document.addEventListener('submit', async e => {
     await patch(P.camp(S.cid), d); render(); return toast('Saved.');
   }
   if (f.id === 'askForm') { const q = str('q'); S.askDraft = ''; return ask(q); }
+  if (f.id === 'audioForm') {
+    const audioDir = str('dir').replace(/[\\/]+$/, ''); S.dirty = false;
+    S.camp = {...S.camp, audioDir}; upsert('camps', S.camp); await patch(P.camp(S.cid), {audioDir});
+    render(); return toast(audioDir ? 'Saved. Listen along finds recordings there now.' : 'Saved.');
+  }
   if (f.id === 'vaultForm') {
     const path = str('path').replace(/[\\/]+$/, ''); S.dirty = false;
     if (!path) return toast('Type the path of your vault folder, like ~/Documents/My Vault.');
@@ -2213,7 +2297,7 @@ document.addEventListener('input', e => {
   if (t.id === 'cq') { S.cf.q = t.value; clearTimeout(S.cqT); S.cqT = setTimeout(() => render(true), 250); return; }
   if (t.id === 'askQ') { S.askDraft = t.value; return; }
   if (t.id === 'nq') { S.nf.q = t.value; clearTimeout(S.nqT); S.nqT = setTimeout(() => render(true), 250); return; }
-  if (['meSel', 'shareTr', 'notesIn', 'vaultDir', 'vaultSess'].includes(t.id)) return;
+  if (['meSel', 'shareTr', 'notesIn', 'vaultDir', 'vaultSess', 'audioIn', 'audFollow'].includes(t.id)) return;
   if (t.matches('input,textarea,select')) S.dirty = true; // an unsaved edit: snapshots wait until it is saved or left
 });
 document.addEventListener('change', async e => {
@@ -2232,6 +2316,7 @@ document.addEventListener('change', async e => {
   }
   if (t.id === 'restore' && t.files[0]) return restore(t.files[0]);
   if (t.id === 'meSel') return setMe(t.value);
+  if (t.id === 'audioIn' && t.files.length) { const f = t.files[0]; t.value = ''; return setAudio(S.arg, f, f.name); }
   if (t.id === 'vaultSess') { const vault = {...S.camp.vault, sessions: t.checked}; S.camp = {...S.camp, vault}; upsert('camps', S.camp); await patch(P.camp(S.cid), {vault}); if (t.checked) syncVault({review: false}); return; }
   if (t.id === 'vaultDir' && t.files.length) { const fs = [...t.files]; t.value = ''; return importVaultFiles(fs); }
   if (t.id === 'notesIn' && t.files.length) { const fs = [...t.files]; t.value = ''; return importNoteFiles(fs); }

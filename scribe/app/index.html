@@ -192,6 +192,12 @@ details summary{cursor:pointer;color:var(--lapis)}details ol{margin:8px 0 0;padd
 .ln:hover .ed,.ln .ed:focus-visible{opacity:1}.ln .ed:hover{color:var(--ink);border-color:var(--mu)}
 .part2{display:grid;gap:10px;border-top:1px solid var(--line);padding-top:10px}
 @media(hover:none){.ln .ed{opacity:1}}
+.audiobar{position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--bg);border-top:1px solid var(--line);box-shadow:0 -6px 18px #0000001a}
+.audiobar .wrap{display:flex;gap:14px;align-items:center;padding-block:8px;flex-wrap:wrap}.audiobar audio{flex:1;min-width:240px;height:42px}
+#audName{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+body.has-audio main{padding-bottom:96px}body.has-audio #toast{bottom:96px}
+body.has-audio #view .at[data-jump]::before{content:'▶';font-size:.7em;margin-right:4px;vertical-align:1px}
+.ln.now{background:light-dark(#e6ecfb,#1b2652);box-shadow:inset 3px 0 0 var(--lapis)}
 </style>
 </head>
 <body>
@@ -212,6 +218,7 @@ details summary{cursor:pointer;color:var(--lapis)}details ol{margin:8px 0 0;padd
 <div class="asplayer" id="asPlayer" hidden><span>You are seeing what your players see.</span> <button class="btn small" data-a="previewOff">Back to the DM's desk</button></div>
 <div class="preview" id="previewNote" hidden>Preview mode: open this page inside Claude to save your campaign and use Claude. Nothing here is kept.</div>
 <main id="view"><div class="wrap"><div class="hero"><div><h1>Opening the chronicle…</h1><p class="mu">Loading your campaigns.</p></div></div></div></main>
+<div id="audioBar" class="audiobar" hidden><div class="wrap"><audio id="aud" controls preload="metadata" aria-label="Session recording"></audio><label class="check"><input type="checkbox" id="audFollow" checked><span class="sm">Follow along</span></label><span class="tiny mu" id="audName"></span></div></div>
 <div id="toast" hidden></div>
 <script src="app.js"></script>
 </body>

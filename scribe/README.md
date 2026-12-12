@@ -83,6 +83,19 @@ Everything lives in the artifact's database, under `campaigns/<id>/…`. (The sa
 from the pipeline's test run has been deleted. To delete any campaign, use **Delete campaign**
 on its Table page.)
 
+## Listening along
+
+Press **Listen along** on a session and pick its recording. Every timestamp gets a ▶: it
+plays from two seconds before that moment, and the transcript marks the line being heard,
+scrolling with it if **Follow along** is on. The recording never leaves your computer.
+Nothing is uploaded, and the app doesn't slow down, because a picked file plays straight
+from disk. It must be the file that was transcribed: the app warns you when the length doesn't
+match. In the desktop app, set a **recordings folder** on the Table page once. Then Listen along
+finds each session's file there by name, in any subfolder (`session3.m4a`, or the same name
+with another extension). The app reads that file into memory, so a very large one may be faster
+to pick. For a Discord (Craig) recording, the pipeline also writes `<name> - mix.m4a`, all
+tracks mixed into one file to listen along with.
+
 ## Open it as an app on your laptop
 
 Session Scribe is a Claude artifact, so it can be installed as a desktop app. It gets its own

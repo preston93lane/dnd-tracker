@@ -89,7 +89,13 @@ All work files go in `.scribe-work/` at the repository root (it is gitignored). 
 7. **Check and hand over.** `db_get` the session document to confirm it is there, then tell
    the user, briefly: open Session Scribe, pick the session, confirm names in **Who's who**
    (voices they name are remembered for next time), then press **Write the recap with Claude**
-   and review the proposed lore changes.
+   and review the proposed lore changes. To hear moments again, **Listen along** on the session
+   plays the recording from any timestamp: it needs the file on their computer (the one they
+   recorded, under the same name; in the desktop app, in their recordings folder).
+   - Craig recording: the log names `<name> - mix.m4a` in the out folder, all tracks mixed into
+     one file for listening along. If this session runs in the cloud, send that file to the user
+     (it is small: about 30 MB per hour) and tell them to keep it with their recordings.
 
-8. **Clean up**: delete the downloaded audio in `.scribe-work/` unless the user wants it kept.
+8. **Clean up**: delete the downloaded audio in `.scribe-work/` unless the user wants it kept
+   (after sending a Craig mix file, if there is one).
    Never commit anything from `.scribe-work/`.

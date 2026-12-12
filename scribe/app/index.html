@@ -204,10 +204,12 @@ body.has-audio #view .at[data-jump]::before{content:'▶';font-size:.7em;margin-
 .carried{margin:0;padding-left:18px}
 .trow{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.trow>input:first-child{flex:1;min-width:160px}.trow select{width:auto}
 label.f.inl{flex-direction:row;align-items:center;gap:6px}label.f.inl input{width:90px}
+.navarr{display:flex;gap:2px}.navarr button{width:34px;height:34px;display:grid;place-items:center;border:0;border-radius:8px;background:rgba(255,255,255,.12);color:#fff;cursor:pointer;padding:0}.navarr button:hover:not(:disabled){background:rgba(255,255,255,.24)}.navarr button:disabled{opacity:.35;cursor:default}.navarr svg{width:18px;height:18px}
 </style>
 </head>
 <body>
 <header class="top"><div class="wrap">
+ <div class="navarr"><button type="button" id="navBack" aria-label="Back" title="Back (Alt+←)" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4 6.5 10l6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button type="button" id="navFwd" aria-label="Forward" title="Forward (Alt+→)" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 4l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
  <div class="mark"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 4h14l4 4v20H7z" fill="#f4f2ec"/><path d="M21 4v4h4" fill="#c9d3f5"/><path d="M11 12h10M11 16h10M11 20h6" stroke="#1c3787" stroke-width="2" stroke-linecap="round"/><circle cx="22" cy="24" r="5" fill="#e2492f"/><path d="M20 24h4" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>Session Scribe</div>
  <select class="camp" id="camp" aria-label="Campaign" hidden></select>
  <nav class="tabs" id="nav" hidden>

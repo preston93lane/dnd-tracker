@@ -1037,10 +1037,32 @@ function openCamp(cid) {
 }
 
 /* ======================================================================= routing + render */
+/* Back and forward: the app keeps its own list of the screens visited, so the arrows never leave the app */
+const NAV = {list: [], at: -1, moving: false};
+function noteNav(h) {
+  if (NAV.moving) { NAV.moving = false; }
+  else if (NAV.list[NAV.at] !== h) { NAV.list = [...NAV.list.slice(0, NAV.at + 1), h].slice(-100); NAV.at = NAV.list.length - 1; }
+  const b = $('#navBack'), f = $('#navFwd');
+  if (b) b.disabled = NAV.at <= 0;
+  if (f) f.disabled = NAV.at >= NAV.list.length - 1;
+}
+function navStep(dir) {
+  const i = NAV.at + dir; if (i < 0 || i >= NAV.list.length) return;
+  NAV.at = i; NAV.moving = true;
+  const h = NAV.list[i];
+  if (location.hash.slice(1) === h) { NAV.moving = false; route(); } else location.hash = h;
+}
+const STABS = ['recap', 'transcript', 'changes', 'insights'];
+const sessHash = (sid, tab) => 'session-' + sid + (tab && tab !== 'recap' ? '/' + tab : '');
 function route() {
   const h = location.hash.slice(1);
   S.dirty = false;
-  if (h.startsWith('session-')) { if (S.view !== 'session' || S.arg !== h.slice(8)) { S.stab = 'recap'; S.tf = {q: '', spk: ''}; } S.view = 'session'; S.arg = h.slice(8); }
+  noteNav(h || 'chronicle');
+  if (h.startsWith('session-')) {
+    const [sid, tab] = h.slice(8).split('/');
+    if (S.view !== 'session' || S.arg !== sid) S.tf = {q: '', spk: ''};
+    S.stab = STABS.includes(tab) ? tab : 'recap'; S.view = 'session'; S.arg = sid;
+  }
   else if (h.startsWith('entry-')) { S.view = 'codex'; S.arg = h.slice(6); }
   else { S.view = (S.player ? ['codex', 'ask', 'notes'] : ['codex', 'changes', 'ask', 'table']).includes(h) ? h : 'chronicle'; S.arg = null; }
   render(); scrollTo(0, 0);
@@ -1202,7 +1224,10 @@ function paneTranscript(s, m) {
 }
 async function fillTranscript() {
   const box = $('#lines'), s = sess(S.arg); if (!box || !s) return;
-  const lines = await loadLines(s.id); if (!$('#lines') || S.arg !== s.id) return;
+  let lines;
+  try { lines = await loadLines(s.id); }
+  catch (e) { if ($('#lines') && S.arg === s.id) $('#lines').innerHTML = `<div class="empty"><p>The transcript did not load (${esc(e?.code || e?.message || 'no answer')}).</p><button class="btn" data-a="retryLines">Try again</button></div>`; return; }
+  if (!$('#lines') || S.arg !== s.id) return;
   const m = spkMap(s), q = norm(S.tf.q), f = S.tf.spk;
   const rx = S.tf.q.trim() ? new RegExp(S.tf.q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'ig') : null;
   let shown = 0;
@@ -1221,7 +1246,7 @@ async function fillTranscript() {
   if (S.pendingJump != null) { const t = S.pendingJump; S.pendingJump = null; jumpTo(t); }
 }
 function jumpTo(t) {
-  if (S.stab !== 'transcript' || S.tf.q || S.tf.spk) { S.stab = 'transcript'; S.tf = {q: '', spk: ''}; S.pendingJump = t; render(true); return; }
+  if (S.stab !== 'transcript' || S.tf.q || S.tf.spk) { S.tf = {q: '', spk: ''}; S.pendingJump = t; const h = sessHash(S.arg, 'transcript'); if (location.hash.slice(1) !== h) location.hash = h; else { S.stab = 'transcript'; render(true); } return; }
   const rows = $$('#lines .ln'); if (!rows.length) { S.pendingJump = t; return; }
   let best = rows[0]; for (const r of rows) { if (+r.dataset.s <= t + .5) best = r; else break; }
   best.scrollIntoView({block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
@@ -2315,15 +2340,17 @@ document.addEventListener('click', async e => {
   if (!t) return;
   const d = t.dataset;
   if (t.matches('[data-scrub]')) { const r = t.getBoundingClientRect(), s = sess(S.arg); return jumpTo((e.clientX - r.left) / r.width * (s?.duration || 0)); }
-  if (d.stab) { S.stab = d.stab; return render(true); }
+  if (t.id === 'navBack') return navStep(-1);
+  if (t.id === 'navFwd') return navStep(1);
+  if (d.stab) { const h = sessHash(S.arg, d.stab); if (location.hash.slice(1) !== h) location.hash = h; else { S.stab = d.stab; render(true); } return; }
   if (d.spk !== undefined && t.closest('#view')) { S.tf.spk = d.spk; return fillTranscript().then(() => $$('[data-spk]').forEach(c => c.classList.toggle('on', c.dataset.spk === S.tf.spk))); }
   if (d.ct) { S.cf.type = d.ct; return render(true); }
   if (d.q) return ask(d.q);
   if (d.jump !== undefined) { if (AU.url && AU.sid === S.arg) playAt(+d.jump); return jumpTo(+d.jump); }
-  if (d.go) { const sid = d.go; S.stab = 'transcript'; S.tf = {q: '', spk: ''}; S.pendingJump = +d.t; if (S.view === 'session' && S.arg === sid) return render(true); location.hash = 'session-' + sid; return; }
+  if (d.go) { const sid = d.go, h = sessHash(sid, 'transcript'); S.tf = {q: '', spk: ''}; S.pendingJump = +d.t; if (location.hash.slice(1) === h) return render(true); location.hash = h; return; }
   if (d.editn) return noteDialog(d.editn);
   if (S.player) { // the party's view: reading, notes and Claude; nothing here writes the DM's records
-    if (!['copyRecap', 'obsidian', 'clearAsk', 'stopAsk', 'newNote', 'notesMd', 'moveNotes', 'journal', 'previewOff', 'audioOff', 'audioFind'].includes(d.a)) return;
+    if (!['copyRecap', 'obsidian', 'clearAsk', 'stopAsk', 'newNote', 'notesMd', 'moveNotes', 'journal', 'previewOff', 'audioOff', 'audioFind', 'retryLines'].includes(d.a)) return;
   }
   const fid = () => $('#entryForm')?.dataset.id;
   if (d.reveal) return revealDialog(fid(), d.reveal);
@@ -2387,6 +2414,7 @@ document.addEventListener('click', async e => {
     case 'moveNotes': t.disabled = true; return moveLocalNotes();
     case 'journal': return journal(S.arg, t);
     case 'install': return installApp();
+    case 'retryLines': S.chunks.delete(S.arg); return fillTranscript();
     case 'audioFind': return audioFind(t);
     case 'addTrack': { const f = $('#tracksForm'), r = readTracks(f); S.dirty = false; r.tracks.push({id: 't-' + uid(), name: 'New track', kind: 'counter', show: true}); await saveParty(r); render(); return $(`[name="name-${r.tracks.at(-1).id}"]`)?.select(); }
     case 'audioOff': return unloadAudio();
@@ -2523,7 +2551,10 @@ document.addEventListener('change', async e => {
   }
 });
 document.addEventListener('click', e => { if (e.target.id === 'addP') { const box = $('#prow'); box.insertAdjacentHTML('beforeend', prow()); box.lastElementChild.querySelector('input').focus(); } });
-document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'sTitle') e.target.blur(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.id === 'sTitle') e.target.blur();
+  if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.target.closest?.('input,textarea,select,[contenteditable]') && !document.querySelector('.modal')) { e.preventDefault(); navStep(e.key === 'ArrowLeft' ? -1 : 1); }
+});
 
 boot();
 }

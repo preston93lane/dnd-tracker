@@ -304,7 +304,7 @@ async function storeSession({no, date, title, parsed}) {
 async function loadLines(sid) {
   if (S.chunks.has(sid)) return S.chunks.get(sid);
   const snap = await C(P.chunks(S.cid, sid)).get();
-  const lines = snap.docs.sort((a, b) => a.id < b.id ? -1 : 1).flatMap(d => d.data().lines || []);
+  const lines = [...snap.docs].sort((a, b) => a.id < b.id ? -1 : 1).flatMap(d => d.data().lines || []);
   S.chunks.set(sid, lines);
   const s = sess(sid);
   if (s && (!s.ribbon || typeof s.ribbon.w !== 'string') && lines.length) patch(`${P.sessions(S.cid)}/${sid}`, {ribbon: ribbonOf(lines, (s.speakers || []).map(x => x.key), s.duration)});
@@ -313,7 +313,7 @@ async function loadLines(sid) {
 async function rewriteLines(sid, fn) { // fn(lines) -> lines, saved back chunk by chunk (only changed chunks)
   const snap = await C(P.chunks(S.cid, sid)).get();
   let changed = 0;
-  for (const d of snap.docs.sort((a, b) => a.id < b.id ? -1 : 1)) {
+  for (const d of [...snap.docs].sort((a, b) => a.id < b.id ? -1 : 1)) {
     const before = JSON.stringify(d.data().lines), after = fn(clone(d.data().lines));
     if (JSON.stringify(after) !== before) { await save(`${P.chunks(S.cid, sid)}/${d.id}`, {...d.data(), lines: after}); changed++; }
   }
@@ -324,6 +324,17 @@ async function rewriteLines(sid, fn) { // fn(lines) -> lines, saved back chunk b
 
 /* ======================================================================= Claude */
 const tier = () => S.camp?.depth === 'deep' ? 'complex' : 'default';
+// Every Claude call runs on Claude Haiku 5.5, so it uses as little of each person's Claude plan as possible.
+// Quick jobs (and Ask) think a little; recaps and other reading jobs think a bit more. If a viewer cannot use
+// Haiku 5.5, the call falls back to the quick tier, the cheapest there is. S.model says what last answered.
+const HAIKU = 'claude-haiku-5-5';
+function pinHaiku(s) {
+  const o = (opts = {}) => ({...opts, model: HAIKU, modelTier: 'quick', effort: opts.modelTier === 'quick' ? 'low' : 'medium'});
+  const f = async (input, opts) => { const r = await s(input, o(opts)); S.model = r.modelApplied === HAIKU ? 'Claude Haiku 5.5' : `the ${r.modelTierApplied || 'quick'} tier (Haiku 5.5 was not available)`; return r; };
+  f.json = (input, opts) => s.json(input, o(opts));
+  f.limits = () => s.limits();
+  return f;
+}
 const claudeErr = e => ({not_granted: 'Claude was not allowed for this page. Reload to be asked again.', rate_limited: e?.reason === 'usage_limit' ? 'You have reached your Claude usage limit for now. Try again later.' : 'Claude is busy; wait a minute and try again.',
   prompt_too_large: 'That was too much text for one request.', refused: 'Claude declined this request.', invalid_json: 'Claude’s answer could not be read. Try again.', sampling_disabled: 'Claude is not available on this account.',
   cancelled: 'Stopped.', session_expired: 'Sign in to Claude again, then retry.'}[e?.code] || 'Claude could not finish (connection or service hiccup). Try again.');
@@ -973,7 +984,7 @@ async function boot() {
     const slowT = setTimeout(() => { S.slow = true; render(); }, 10000);
     [db, user] = await Promise.all([window.claude.use('db').catch(() => null), window.claude.use('user').catch(() => null)]);
     clearTimeout(slowT); S.slow = false;
-    window.claude.use('sample').then(s => { S.sample = s; s?.limits?.().then(l => { S.tools = !!l?.tools; }).catch(() => {}); render(); }).catch(() => {});
+    window.claude.use('sample').then(s => { S.sample = s ? pinHaiku(s) : null; s?.limits?.().then(l => { S.tools = !!l?.tools; }).catch(() => {}); render(); }).catch(() => {});
     window.claude.use('downloads').then(d => { S.dl = d; }).catch(() => {});
     window.claude.use('desktop').then(setupDesktop).catch(() => {});
   }
@@ -1396,7 +1407,7 @@ function viewTable() {
    <form class="card" id="campForm" style="display:grid;gap:12px"><h2>Campaign</h2>
     <div class="grid2"><label class="f"><span>Name</span><input name="name" value="${esc(c.name)}" required></label><label class="f"><span>Game system</span><input name="system" value="${esc(c.system || '')}"></label></div>
     <label class="f"><span>Recap tone</span><input name="tone" value="${esc(c.tone || '')}" placeholder="vivid and faithful, like a good fantasy novel"></label>
-    <label class="f"><span>How hard Claude thinks</span><select name="depth"><option value="">Standard (faster, uses less of your plan)</option><option value="deep"${c.depth === 'deep' ? ' selected' : ''}>Deeper (most capable model, slower)</option></select></label>
+    <p class="sm mu">Claude model: every Claude feature runs on Claude Haiku 5.5, for you and your players, so it uses as little of anyone's Claude plan as possible.${S.model ? ` Last answer came from ${esc(S.model)}.` : ''}</p>
     <div class="row end"><button class="btn pri">Save</button></div></form>
    ${tracksCard()}
    ${vaultCard()}
@@ -2234,7 +2245,7 @@ ${me ? `The player you are helping is ${me.name}, who plays ${me.character || 'n
   try {
     // standing instructions lead as a user turn; failed replies are shown but never sent back
     const turns = [{role: 'user', content: rules}, ...S.ask.filter(t => !t.err && t.content).slice(-12)];
-    const opts = {signal: ctl.signal, cache: false, onText: ({text}) => { if (S.askBusy) S.askBusy.text = text; const el = $('#askLive'); if (el) el.textContent = text; }};
+    const opts = {signal: ctl.signal, cache: false, modelTier: 'quick', onText: ({text}) => { if (S.askBusy) S.askBusy.text = text; const el = $('#askLive'); if (el) el.textContent = text; }};
     if (tools) opts.tools = tools;
     const {text} = await S.sample(turns, opts);
     S.ask.push({role: 'assistant', content: text});
@@ -2483,7 +2494,7 @@ document.addEventListener('submit', async e => {
     return;
   }
   if (f.id === 'campForm') {
-    const d = {name: str('name') || S.camp.name, system: str('system'), tone: str('tone'), depth: str('depth')};
+    const d = {name: str('name') || S.camp.name, system: str('system'), tone: str('tone'), depth: ''};
     S.dirty = false; S.camp = {...S.camp, ...d}; upsert('camps', S.camp);
     await patch(P.camp(S.cid), d); render(); return toast('Saved.');
   }

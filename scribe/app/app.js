@@ -304,7 +304,7 @@ async function storeSession({no, date, title, parsed}) {
 async function loadLines(sid) {
   if (S.chunks.has(sid)) return S.chunks.get(sid);
   const snap = await C(P.chunks(S.cid, sid)).get();
-  const lines = snap.docs.sort((a, b) => a.id < b.id ? -1 : 1).flatMap(d => d.data().lines || []);
+  const lines = [...snap.docs].sort((a, b) => a.id < b.id ? -1 : 1).flatMap(d => d.data().lines || []);
   S.chunks.set(sid, lines);
   const s = sess(sid);
   if (s && (!s.ribbon || typeof s.ribbon.w !== 'string') && lines.length) patch(`${P.sessions(S.cid)}/${sid}`, {ribbon: ribbonOf(lines, (s.speakers || []).map(x => x.key), s.duration)});
@@ -313,7 +313,7 @@ async function loadLines(sid) {
 async function rewriteLines(sid, fn) { // fn(lines) -> lines, saved back chunk by chunk (only changed chunks)
   const snap = await C(P.chunks(S.cid, sid)).get();
   let changed = 0;
-  for (const d of snap.docs.sort((a, b) => a.id < b.id ? -1 : 1)) {
+  for (const d of [...snap.docs].sort((a, b) => a.id < b.id ? -1 : 1)) {
     const before = JSON.stringify(d.data().lines), after = fn(clone(d.data().lines));
     if (JSON.stringify(after) !== before) { await save(`${P.chunks(S.cid, sid)}/${d.id}`, {...d.data(), lines: after}); changed++; }
   }

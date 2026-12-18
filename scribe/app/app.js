@@ -258,20 +258,18 @@ function connections(e) { // its own links, then the ones other entries hold to 
   }
   return out;
 }
-// Players see a connection the table learned or the DM shows them, a secret one once its spoiler is learned and, unless the DM hides it,
-// any other whose far end they can read: the faction someone belongs to (always), a home or haunt that is no secret, a quest once it is
-// discovered, family, friends and enemies they have met. A home or faction the codex has no entry for shows by its name.
+// Strict: a connection reaches players only when the DM shows it (the button on the entry, or approving the lore change
+// that made it in a recap) or its spoiler is learned, and only when both ends are entries the players know. Connections
+// from notes, imports or the DM's own edits stay hidden until then.
 function linkShown(e, l, t = linkTo(l, e)) {
+  if (!t || t.id === e.id || !known(t) || !known(e)) return false;
   if (l.secret) return !!secretsOf(e).find(x => x.id === l.xid)?.revealed;
   if (typeof l.show === 'boolean') return l.show;
-  if (l.src === 'session') return true;
-  if (!t) return (l.kind === 'member' || l.kind === 'place') && linkUp(l, e, null);
-  if (t.id === e.id) return false;
-  return (l.kind === 'member' && t.type === 'faction' && linkUp(l, e, t)) || pubSeen(t);
+  return l.src === 'session';
 }
 // a faction is no secret once someone the players know openly belongs to it: it joins their codex, so its name can be opened.
 // Only entries they know count, so one faction never opens another.
-const openShown = (h, l) => l.secret ? !!secretsOf(h).find(x => x.id === l.xid)?.revealed : l.show !== false;
+const openShown = (h, l) => l.secret ? !!secretsOf(h).find(x => x.id === l.xid)?.revealed : l.show === true || (l.src === 'session' && l.show !== false);
 const memberEdge = (h, l) => { if (l.kind !== 'member' || !openShown(h, l)) return null; const t = linkTo(l, h); if (!t || t.id === h.id) return null; return linkUp(l, h, t) ? {f: t, m: h} : {f: h, m: t}; };
 let OF = {ents: null, map: null};
 function openFactions() { // faction id -> names of the known members that open it
@@ -284,7 +282,9 @@ function openFactions() { // faction id -> names of the known members that open 
   return (OF = {ents: S.ents, map}).map;
 }
 // whether the players' codex holds this entry: one they know, or a faction someone they know belongs to
-const pubSeen = e => !!e && (known(e) || (!S.player && openFactions().has(e.id)));
+const pubSeen = e => !!e && known(e); // only entries players know: a member never opens its faction
+// the words players may read beside a connection: only what the table heard, never the role written in the DM's notes
+const pubRole = l => l.src === 'session' ? String(l.role || '') : String(l.heard || '');
 const linkId = l => l.to || (l.name ? findNamed(l.name, TYPES[l.t] ? l.t : null)?.id : null) || null;
 const sameTitle = (a, b) => !titleOf(a) || !titleOf(b) || titleOf(a) === titleOf(b);
 const sameLink = (a, b) => a.kind === b.kind && (typeof a.up !== 'boolean' || typeof b.up !== 'boolean' || a.up === b.up) && (() => {
@@ -575,7 +575,8 @@ const changeRules = (src = 'transcript') => `- kind "status": value is one of al
 - kind "interaction": an NPC (or faction or creature) dealt with the player characters in a way worth remembering: a conversation that mattered, a deal, a favour, a threat, a gift, a fight, a betrayal. entity is the NPC; "with" lists the player characters involved, by character name; text says in one sentence what happened between them. Leave out trivial exchanges (buying a drink, asking the way) unless something came of them. Use it too for each step the party took on a quest (found a clue, met the contact, cleared the mine, struck the deal, learned where the heir is held): entity is the quest, as the codex names it; "with" lists the characters who did it; text says in one sentence what they did. A quest starting or ending is kind "quest" instead.
 - kind "relation": a connection that matters. "rel" is family (between people: parents, siblings, spouses, children), friend (a close friend between people; an ally of a creature or faction), enemy (a feud, a sworn foe, someone who wants them harmed or ruined), member (the entity belongs to or serves the faction "other"), place (the entity lives, works, hides, is based or is kept at the place "other", or lies within that larger place), owner (the entity owns, carries or made the item "other") or quest (the entity gave the quest "other", is its target, needs it done or stands in its way). "role" is what the other is to the entity (mother, sworn enemy) or, for member, place, owner and quest, the entity's own part (leader, innkeeper, lives there, maker, quest giver). Places, items, quests and lore have no family, friends or enemies. Leave out casual acquaintances (knows the librarian, buys from the smith).
 - callout is true only when the DM states the change out loud as a ruling ("the party gains favor with Seraphine", "Aldric is now dead", "you all reach level five").
-- confidence 0 to 1. Do not invent anything the ${src} does not support. Ignore out-of-game chatter for changes.`;
+- confidence 0 to 1. Do not invent anything the ${src} does not support. Ignore out-of-game chatter for changes.
+- Propose only what the players heard or saw at the table. Never turn what the codex or the DM's notes say (a faction's members, a quest's targets, a secret plan) into a change unless it was said aloud to the players in this session.`;
 const CHANGE_SHAPE = (at = true) => `{${at ? '"at":"h:mm:ss",' : ''}"entity":"name as in the codex or as spoken","type":"pc|npc|location|faction|item|quest|creature|lore","kind":"status|attitude|level|holder|quest|new|fact|relation|look|interaction|score|tally|item|todo","value":"see rules","track":"score and tally only","op":"add|set (tally only)","amount":0,"max":0,"traits":{"race":"","gender":"","age":"","height":"","build":"","looks":"","voice":"","role":"","size":"","kind":"","symbol":"","powers":"","goal":"","reward":""},"with":["player character names"],"rel":"family|friend|enemy|member|place|owner|quest","other":"the other person, faction, place, item or quest","role":"","text":"one sentence for the codex entry","quote":"the exact words from the ${at ? 'transcript' : 'recap'}"${at ? ',"speaker":"who said it","callout":true' : ''},"confidence":0.9}`;
 const partPrompt = (s, i, n, text, brief) => `You are the chronicler for a tabletop roleplaying campaign. Read part ${i + 1} of ${n} of a session transcript and pull out what happened.
 
@@ -613,10 +614,12 @@ NOTES BY PART (JSON)
 ${JSON.stringify(notes.map(n => ({scenes: n.scenes, events: n.events, quotes: n.quotes, threads: n.threads, changes: (n.changes || []).map(c => `${c.entity}: ${c.text}`)})))}
 END OF NOTES
 
+SPOILER RULES: players read the title, short, recap, highlights, awards and threads. In those, say only what the player characters saw, heard, did or were told out loud at the table. Never state anything the DM knows that the characters have not learned: hidden motives, secret identities or true names, who belongs to which faction, who is working with or against whom, who a scheme targets, or what a quest is really about. Do not guess at or hint at answers to mysteries. Connections between people, places, factions, items and quests go in only when a character was told them at the table. When in doubt, leave it out.
+
 Reply with only one JSON object of this shape:
 {"title":"an evocative title for the session, 2 to 6 words",
 "short":"a 2 to 3 sentence 'previously on' to read aloud at the start of next session",
-"recap":"the player-facing recap: 3 to 6 paragraphs separated by blank lines, past tense, in-world, naming characters (not players), no dice or rules talk, no DM secrets",
+"recap":"the player-facing recap: 3 to 6 paragraphs separated by blank lines, past tense, in-world, naming characters (not players), no dice or rules talk, no DM secrets (see SPOILER RULES)",
 "beats":[{"at":"h:mm:ss","text":"what happened, for the DM's notes"}],
 "highlights":[{"at":"h:mm:ss","speaker":"name","text":"exact quote","why":"why it stood out"}],
 "awards":[{"to":"player (character)","award":"a playful award title","why":"one sentence"}],
@@ -898,7 +901,7 @@ async function applyChange(id, over = {}) {
     const had = links(e).find(y => sameLink(y, {kind, to: t?.id || null, name: t?.name || c.other}));
     lk = {id: null, was: had ? clone(had) : null, xid: null};
     if (had) {
-      had.show = true; if (!had.role && c.role) had.role = String(c.role).slice(0, 60); lk.id = had.id;
+      had.show = true; if (!had.role && c.role) had.role = String(c.role).slice(0, 60); if (c.role) had.heard = String(c.role).slice(0, 60); lk.id = had.id;
       const sx = had.secret && secretsOf(e).find(x => x.id === had.xid);
       if (sx && !sx.revealed) { sx.revealed = {sid: c.sid, no: c.no, at: c.at, cid: c.id}; lk.xid = sx.id; }
     } else { const l = addLink(e, {name: c.other, kind, role: c.role, src: 'session', sid: c.sid, no: c.no, cid: c.id}); lk.id = l?.id || null; }
@@ -906,7 +909,7 @@ async function applyChange(id, over = {}) {
   if (c.kind === 'quest' && c.giver && e.type === 'quest') { // whoever gave the quest: it shows on both entries
     const g = findNamed(c.giver, null), had = g && links(e).find(y => sameLink(y, {kind: 'quest', up: false, to: g.id, name: g.name}));
     lk = {id: null, was: had ? clone(had) : null, xid: null};
-    if (had) { if (!had.secret) had.show = true; if (!had.role) had.role = 'quest giver'; lk.id = had.id; }
+    if (had) { if (!had.secret) had.show = true; if (!had.role) had.role = 'quest giver'; had.heard = 'quest giver'; lk.id = had.id; }
     else if (g?.id !== e.id) lk.id = addLink(e, {name: g?.name || c.giver, to: g?.id || null, kind: 'quest', up: false, role: 'quest giver', src: 'session', sid: c.sid, no: c.no, cid: c.id})?.id || null;
   }
   if (c.kind === 'look') e.profile = {...cleanTraits(e.profile), ...cleanTraits(c.traits, e.type)};
@@ -1093,23 +1096,26 @@ const describe = c => {
 // change created or touched, or what the DM marks. Its player side is built only from what the table learned
 // (facts from sessions, secrets the DM revealed) plus a summary the DM wrote for players: never the DM's own
 // summary, notes, aliases or unrevealed secrets.
-const known = e => S.player || (e.pub && typeof e.pub.known === 'boolean' ? e.pub.known : e.type === 'pc' || !!(e.history || []).length || !!e.firstSeen);
+// Strict: nothing is known unless the DM marked it, it is a player character, or a lore change the DM approved from a
+// session put a fact on it that players may read. Facts from notes or the DM's own edits never count.
+const known = e => S.player || (e.pub && typeof e.pub.known === 'boolean' ? e.pub.known : e.type === 'pc' || (e.history || []).some(h => h && h.sid && !h.hidden && h.src !== 'vault'));
 const secretsOf = e => Array.isArray(e?.secrets) ? e.secrets.filter(x => x && x.id) : [];
 const openSecrets = () => S.ents.flatMap(e => secretsOf(e).filter(x => x.text && !x.revealed).map(x => ({e, x})));
 const byTime = (a, b) => (+a.no || 0) - (+b.no || 0) || (+a.at || 0) - (+b.at || 0);
 function pubEntity(e) {
-  const facts = (e.history || []).filter(h => h && !h.hidden && !(h.kind === 'score' && trackOf(h.track)?.show === false)).map(h => ({sid: h.sid || null, no: h.no ?? null, at: +h.at || 0, kind: h.kind || 'fact', value: h.kind === 'score' ? '' : h.value ?? '', text: String(h.text || ''), quote: String(h.quote || ''),
+  // what the table learned: never a record from the DM's notes or vault unless the DM showed that record
+  const facts = (e.history || []).filter(h => h && !h.hidden && !((h.src === 'vault' || h.src === 'notes') && h.hidden !== false) && !(h.kind === 'score' && trackOf(h.track)?.show === false)).map(h => ({sid: h.sid || null, no: h.no ?? null, at: +h.at || 0, kind: h.kind || 'fact', value: h.kind === 'score' ? '' : h.value ?? '', text: String(h.text || ''), quote: String(h.quote || ''),
     ...(h.traits ? {traits: cleanTraits(h.traits)} : {}), ...(Array.isArray(h.with) && h.with.length ? {with: h.with.map(String).slice(0, 12)} : {}), ...(h.link ? {link: true} : {}), ...(h.src === 'recap' ? {src: 'recap'} : {})})).sort(byTime).slice(-300);
   const last = (...ks) => { for (let i = facts.length - 1; i >= 0; i--) if (ks.includes(facts[i].kind) && facts[i].value !== '' && facts[i].value != null) return String(facts[i].value); return null; };
   const pc = e.type === 'pc'; // a player's own character is no secret to them
   return {id: e.id, name: e.name || '', type: e.type || 'lore',
     status: pc ? e.status || '' : last('status', 'quest') ?? (e.status === statuses(e.type)[0] ? e.status : ''),
-    attitude: pc ? '' : e.attitude || last('attitude') || feeling(e), level: pc ? +e.level || null : null, holder: last('holder') ?? '',
+    attitude: pc ? '' : (e.pub?.desc === true && e.attitude) || last('attitude') || feeling(e), level: pc ? +e.level || null : null, holder: last('holder') ?? '',
     summary: String(e.pub?.summary || ''), history: facts, relations: facts.filter(f => f.kind === 'relation' && f.value && !f.link).map(f => String(f.value)), firstSeen: e.firstSeen || null,
-    // what it looks like and is: the DM's record, which holds what the table described too
-    profile: pc ? cleanTraits(e.profile) : {...facts.filter(f => f.kind === 'look' && f.traits).reduce((a, f) => ({...a, ...f.traits}), {}), ...cleanTraits(e.profile, AREAS[e.type] ? e.type : undefined)},
+    // what it looks like: only what the table described in approved lore changes, never the DM's own record
+    profile: pc ? cleanTraits(e.profile) : {...facts.filter(f => f.kind === 'look' && f.traits).reduce((a, f) => ({...a, ...cleanTraits(f.traits, AREAS[e.type] ? e.type : undefined)}), {}), ...(e.pub?.desc === true ? cleanTraits(e.profile, AREAS[e.type] ? e.type : undefined) : {})},
     // an entry players cannot open is named, not linked
-    links: links(e).map(l => { const t = linkTo(l, e); if (t?.id === e.id || !linkShown(e, l, t)) return null; const open = pubSeen(t); return {to: open ? t.id : null, name: t ? t.name : l.name, kind: l.kind, role: l.role || '', ...(HUB[l.kind] ? {up: linkUp(l, e, t)} : {}), ...(!open && (t?.type || l.t) ? {t: t?.type || l.t} : {})}; }).filter(Boolean)};
+    links: links(e).map(l => { const t = linkTo(l, e); if (t?.id === e.id || !linkShown(e, l, t)) return null; const open = pubSeen(t); return {to: open ? t.id : null, name: t ? t.name : l.name, kind: l.kind, role: pubRole(l), ...(HUB[l.kind] ? {up: linkUp(l, e, t)} : {}), ...(!open && (t?.type || l.t) ? {t: t?.type || l.t} : {})}; }).filter(Boolean)};
 }
 // how someone feels about the party, in a word, from a standing the players may see; they never see the number itself
 const feeling = e => {
@@ -1141,6 +1147,7 @@ async function saveEntryForm(f, quiet) {
   if (fd.has('holder')) d.holder = str('holder');
   if (!statuses(d.type).includes(d.status) && d.type !== e0.type) d.status = statuses(d.type)[0];
   d.pub = {...(e0.pub || {}), known: fd.has('known'), summary: str('pubSummary')};
+  if (fd.has('pubDescBox')) d.pub.desc = fd.has('pubDesc');
   for (const t of tracks().filter(t => t.kind === 'score')) if (fd.has('score-' + t.id)) { const v = str('score-' + t.id), sc = {...(d.scores || {})}; if (v === '') delete sc[t.id]; else sc[t.id] = clampT(t, toInt(v)); d.scores = sc; }
   const xs = secretsOf(e0).map(x => fd.has('sec-' + x.id) ? {...x, text: str('sec-' + x.id)} : x).filter(x => x.text);
   if (str('newSecret')) xs.push({id: 'k-' + uid(), text: str('newSecret'), revealed: null, created: Date.now()});
@@ -1831,10 +1838,16 @@ function jumpTo(t) {
   best.scrollIntoView({block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
   best.classList.remove('flash'); void best.offsetWidth; best.classList.add('flash');
 }
+// what approving a change lets players see besides the entry itself: a name hidden from them, or a spoiler on a connection
+function outTags(c, e) {
+  const nm = c.kind === 'relation' && linkKind(c.rel) ? c.other : c.kind === 'quest' ? c.giver : ''; if (!nm) return '';
+  const t = findNamed(nm, null), l = e && links(e).find(y => sameLink(y, {kind: c.kind === 'quest' ? 'quest' : linkKind(c.rel), to: t?.id || null, name: t?.name || nm}));
+  return [t && !known(t) ? `<span class="tag">${EYE_OFF} names ${esc(t.name)}, hidden from players</span>` : '', l?.secret ? `<span class="tag hostile">lifts a spoiler</span>` : ''].join('');
+}
 function changeCard(c, withSession) {
   const e = c.entityId && ent(c.entityId), applied = c.state === 'applied', gone = c.state === 'rejected';
   return `<div class="chg${c.callout ? ' callout' : ''}${applied || gone ? ' done' : ''}">
-   <div><div class="row" style="gap:8px"><h4>${e ? `<a href="#entry-${esc(e.id)}">${esc(c.entity)}</a>` : esc(c.entity)}</h4><span class="tag">${esc(TYPE1[c.type] || (c.type === 'party' ? 'Party' : c.type))}</span>${c.questStart ? '<span class="tag qtag">⚑ Quest begun</span>' : ''}${c.callout ? `<span class="tag hostile">${SEAL}DM callout</span>` : ''}${!e && c.kind !== 'new' && !PARTY_KINDS.includes(c.kind) && !applied ? '<span class="tag">creates an entry</span>' : ''}${e && !applied && !known(e) ? `<span class="tag">${EYE_OFF} players will see this entry</span>` : ''}${e && !applied && norm(e.name) !== norm(c.entity) ? `<span class="tag">goes to ${esc(e.name)}</span>` : ''}</div>
+   <div><div class="row" style="gap:8px"><h4>${e ? `<a href="#entry-${esc(e.id)}">${esc(c.entity)}</a>` : esc(c.entity)}</h4><span class="tag">${esc(TYPE1[c.type] || (c.type === 'party' ? 'Party' : c.type))}</span>${c.questStart ? '<span class="tag qtag">⚑ Quest begun</span>' : ''}${c.callout ? `<span class="tag hostile">${SEAL}DM callout</span>` : ''}${!e && c.kind !== 'new' && !PARTY_KINDS.includes(c.kind) && !applied ? '<span class="tag">creates an entry</span>' : ''}${e && !applied && !known(e) ? `<span class="tag">${EYE_OFF} players will see this entry</span>` : ''}${!applied ? outTags(c, e) : ''}${e && !applied && norm(e.name) !== norm(c.entity) ? `<span class="tag">goes to ${esc(e.name)}</span>` : ''}</div>
    <div style="margin-top:4px"><b>${esc(describe(c))}</b>${c.text ? ` · ${esc(c.text)}` : ''}</div>
    ${c.quote ? `<p class="q">“${esc(c.quote)}”${c.speaker ? ` · ${esc(c.speaker)}` : ''}</p>` : ''}
    <div class="tiny mu" style="margin-top:4px">${withSession ? `<a href="#session-${esc(c.sid)}">Session ${esc(c.no)}</a> · ` : ''}${c.src === 'recap' ? 'From your corrected recap' : `<button class="at" data-go="${esc(c.sid)}" data-t="${+c.at}">${hms(c.at)}</button>`}${c.confidence < .6 ? ' · Claude was unsure' : ''}</div></div>
@@ -1888,7 +1901,7 @@ const scoreTag = e => { const [k, n] = Object.entries(e.scores || {}).find(([k, 
 function entryEditor(e) {
   const all = (e.history || []).map((h, i) => ({...h, key: h.cid || h.rid || h.hid || 'i' + i})).sort((a, b) => (b.no ?? -1) - (a.no ?? -1) || (b.at || 0) - (a.at || 0));
   const hist = all.filter(h => h.kind !== 'interaction'), met = all.filter(h => h.kind === 'interaction');
-  const v = pubEntity(e), isK = known(e), via = isK ? null : openFactions().get(e.id), xs = secretsOf(e);
+  const v = pubEntity(e), isK = known(e), via = null, xs = secretsOf(e);
   const sees = [v.status, v.attitude && `${v.attitude} toward the party`, v.level && `level ${v.level}`, v.holder && `held by ${v.holder}`].filter(Boolean).map(esc).join(' · ');
   const nP = Object.keys(v.profile || {}).length, nL = v.links.length;
   return `<form class="card" id="entryForm" data-id="${esc(e.id)}" style="display:grid;gap:12px">
@@ -1937,7 +1950,8 @@ function histLi(h, dm) {
 function traitsBox(e, v) { // the DM's record of what it looks like and is, with the fields its kind has
   const p = e.profile || {}, ks = traitKeys(e.type); if (!ks.length) return '';
   return `<fieldset class="pubbox"><legend>Description</legend>
-   <p class="tiny mu" style="margin:0">Filled in from your notes, your corrected recaps and what was described at the table. Players see all of it${e.type === 'pc' ? '' : ` once they know about ${esc(e.name)}`}; keep twists out of it and put them in a spoiler.</p>
+   <p class="tiny mu" style="margin:0">Filled in from your notes, your corrected recaps and what was described at the table. ${e.type === 'pc' ? 'Players see all of it; keep twists out of it and put them in a spoiler.' : `Yours alone: players see only what was described at the table, from lore changes you approved${known(e) ? '' : `, once they know about ${esc(e.name)}`}, unless you tick the box below.`}</p>
+   ${e.type === 'pc' ? '' : `<input type="hidden" name="pubDescBox" value="1"><label class="check"><input type="checkbox" name="pubDesc"${e.pub?.desc === true ? ' checked' : ''}><span>Players see this whole description${['npc', 'faction', 'creature'].includes(e.type) ? ` and ${esc(e.name)}'s attitude toward the party` : ''}</span></label>`}
    <div class="grid2">${ks.map(k => `<label class="f"${k === 'looks' || k === 'powers' ? ' style="grid-column:1/-1"' : ''}><span>${esc(traitLabel(e.type, k))}</span>${k === 'looks' || k === 'powers' ? `<textarea name="tr-${k}" rows="2" placeholder="${esc(k === 'looks' ? LOOKS_PH[e.type] || '' : 'Its powers, charges, curses…')}">${esc(p[k] || '')}</textarea>` : `<input name="tr-${k}" value="${esc(p[k] || '')}">`}</label>`).join('')}</div></fieldset>`;
 }
 const connGroups = (e, cs) => { const g = new Map(); for (const c of cs) { const k = connLabel(e, c); if (!g.has(k)) g.set(k, []); g.get(k).push(c); }
@@ -1964,13 +1978,13 @@ function connBox(e) { // family, close friends, enemies and quests; links other 
   const row = c => {
     const nm = c.other ? `<a href="#entry-${esc(c.other.id)}">${esc(c.name)}</a>` : `<b>${esc(c.name)}</b>`, hold = c.own ? e : c.other;
     const sx = c.l.secret && secretsOf(hold).find(x => x.id === c.l.xid), shown = c.own && linkShown(e, c.l);
-    const tags = [c.role && `<span class="tiny mu">${esc(c.role)}</span>`, c.l.secret ? `<span class="tag hostile">${EYE_OFF} secret${sx?.revealed ? ', learned' : ''}</span>` : c.own && shown ? '<span class="tag completed">players see it</span>' : '',
+    const tags = [c.role && `<span class="tiny mu">${esc(c.role)}</span>`, c.l.secret ? `<span class="tag hostile">${EYE_OFF} secret${sx?.revealed ? ', learned' : ''}</span>` : c.own && shown ? `<span class="tag completed">players see it${c.role && !pubRole(c.l) ? ', not its role' : ''}</span>` : '',
       !c.own ? `<span class="tiny mu">· on ${esc(c.other.name)}'s entry</span>` : c.l.src === 'vault' ? '<span class="tiny mu">· from your vault</span>' : c.l.src === 'notes' ? '<span class="tiny mu">· from your notes</span>' : c.l.no != null ? `<span class="tiny mu">· session ${esc(c.l.no)}</span>` : ''].filter(Boolean).join(' ');
     const acts = c.own ? `${c.l.secret ? '' : `<button type="button" class="btn small ghost fh" data-linkshow="${esc(c.l.id)}">${shown ? 'Hide from players' : 'Show to players'}</button>`}<button type="button" class="btn small ghost dg fh" data-unlink="${esc(c.l.id)}" aria-label="Remove the link to ${esc(c.name)}">Remove</button>` : '';
     return `<div class="lnk"><span>${nm} ${tags}</span>${acts ? `<span class="lnkacts">${acts}</span>` : ''}</div>`;
   };
   return `<fieldset class="pubbox"><legend>Connections</legend>
-   <p class="tiny mu" style="margin:0">${CONN_HELP[PEOPLE.includes(e.type) ? 'person' : e.type] || CONN_HELP.person} Casual acquaintances stay out. A link shows on both entries. Players see a connection once they know the entry at the other end (a faction always; a home or faction your codex has no entry for, by name) and the ones learned at the table, unless you hide it; a secret one goes in the spoiler box below and reaches them only when they learn it.</p>
+   <p class="tiny mu" style="margin:0">${CONN_HELP[PEOPLE.includes(e.type) ? 'person' : e.type] || CONN_HELP.person} Casual acquaintances stay out. A link shows on both entries. Players never see a connection on their own: only the ones you approve in a recap's lore changes or show with <b>Show to players</b>, and only when they know both entries. A secret one goes in the spoiler box below and reaches them only when they learn it.</p>
    ${cs.length ? connGroups(e, cs).map(([, label, l]) => `<div class="lgrp"><h4>${esc(label)}</h4>${l.map(row).join('')}</div>`).join('') : '<p class="sm mu" style="margin:0">None yet.</p>'}
    <div class="lnkadd"><select id="lkKind" aria-label="Kind of connection">${linkOpts(e.type).map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select>
     <input id="lkName" list="lkNames" placeholder="${e.type === 'quest' ? 'Who or what is part of it' : 'Name, from the codex or new'}" aria-label="Connected to"><datalist id="lkNames">${S.ents.filter(x => x.id !== e.id).map(x => `<option value="${esc(x.name)}">`).join('')}</datalist>

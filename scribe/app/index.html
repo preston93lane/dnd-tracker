@@ -1,3 +1,4 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1"><style>:root{color-scheme:light}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -8,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Alegreya:wght@600;700&family=Alegreya+Sans:ital,wght@0,400;0,500;0,700;1,400&display=swap" rel="stylesheet">
-<script type="application/json" id="claude-artifacts-manifest">{"permissions": ["full-access"]}</script>
+<script type="application/json" id="claude-artifacts-manifest">{"permissions": []}</script>
 <style>
 /* VOICE: a DM's desk after the game: calm, exact, quietly enchanted, never cute.
    IDEA: an illuminated chronicle: sessions are chapters, the codex is its index, DM callouts are sealed decrees.
@@ -125,6 +126,7 @@ mark{background:light-dark(#ffe27a,#7a6416);color:inherit;border-radius:3px}
 .list{display:grid;gap:10px}
 /* codex */
 .codex{display:grid;grid-template-columns:320px minmax(0,1fr);gap:22px;align-items:start}
+.codex.one{grid-template-columns:minmax(0,1fr)}.codex.one>div{max-width:980px}
 .elist{border:1px solid var(--line);border-radius:var(--r);overflow:hidden;position:sticky;top:76px;max-height:calc(100vh - 96px);overflow-y:auto}
 .elist a{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;padding:10px 14px;border-bottom:1px solid var(--line);text-decoration:none;color:var(--ink)}
 .elist a.on{background:var(--panel2);box-shadow:inset 4px 0 var(--lapis)}
@@ -174,6 +176,7 @@ code{overflow-wrap:anywhere}
 .note{border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;background:var(--bg);display:grid;gap:8px}
 .note h3{font-size:19px}
 .note .nb{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16em;overflow:hidden}
+.note.pn{border-left:3px solid var(--lapis)}
 .quick{display:grid;gap:8px}.quick textarea{min-height:76px}
 a.lk{color:inherit;text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--lapis) 55%,transparent);text-underline-offset:2px}
 a.lk:hover{color:var(--lapis)}
@@ -188,6 +191,7 @@ details summary{cursor:pointer;color:var(--lapis)}details ol{margin:8px 0 0;padd
 .vrow{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:6px 8px;border-radius:6px;cursor:pointer}.vrow:hover{background:var(--panel2)}
 .vrow input[type=checkbox]{width:auto;min-height:0;margin:0}.vrow select{width:auto;min-height:36px}
 .install.btn{background:#ffffff1f;color:var(--bandink);border-color:#ffffff40;min-height:40px}
+.pvbtn.btn{background:#ffffff1f;color:var(--bandink);border-color:#ffffff40;min-height:40px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}.pvbtn svg{width:18px;height:18px;flex:none}.pvbtn.btn.on{background:var(--bandink);color:var(--band);border-color:var(--bandink)}
 .ln .ed{opacity:0;background:none;border:1px solid var(--line);border-radius:6px;padding:2px 8px;font-size:13px;color:var(--mu);cursor:pointer;min-height:0}
 .ln:hover .ed,.ln .ed:focus-visible{opacity:1}.ln .ed:hover{color:var(--ink);border-color:var(--mu)}
 .part2{display:grid;gap:10px;border-top:1px solid var(--line);padding-top:10px}
@@ -205,6 +209,22 @@ body.has-audio #view .at[data-jump]::before{content:'▶';font-size:.7em;margin-
 .trow{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.trow>input:first-child{flex:1;min-width:160px}.trow select{width:auto}
 label.f.inl{flex-direction:row;align-items:center;gap:6px}label.f.inl input{width:90px}
 .navarr{display:flex;gap:2px}.navarr button{width:34px;height:34px;display:grid;place-items:center;border:0;border-radius:8px;background:rgba(255,255,255,.12);color:#fff;cursor:pointer;padding:0}.navarr button:hover:not(:disabled){background:rgba(255,255,255,.24)}.navarr button:disabled{opacity:.35;cursor:default}.navarr svg{width:18px;height:18px}
+/* codex: descriptions, connections, quests begun */
+.lgrp{display:grid;gap:2px}.lgrp h4{margin:6px 0 2px;font-family:var(--sans);font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--mu);font-weight:700}
+.lnk{display:flex;gap:6px 12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:5px 0;border-bottom:1px dashed var(--line)}.lgrp .lnk:last-child{border-bottom:0}
+.lnk>span:first-child{display:inline-flex;gap:6px;align-items:baseline;flex-wrap:wrap}.lnkacts{display:flex;gap:6px;flex-wrap:wrap}.lnkacts .fh{min-height:30px;padding:2px 9px;font-size:13px}
+.lnkadd{display:grid;grid-template-columns:auto minmax(0,1.3fr) minmax(0,1fr) auto auto;gap:8px;align-items:center;border-top:1px solid var(--line);padding-top:10px}.lnkadd select{width:auto}
+.lgrps{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:4px 18px}
+dl.traits{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:0}dl.traits dt{color:var(--mu);font-size:14px;padding-top:2px}dl.traits dd{margin:0}
+.qbox{border:1px solid var(--line);border-left:4px solid var(--p3);background:light-dark(#fff8e1,#262111);border-radius:0 8px 8px 0;padding:12px 16px;margin:0 0 18px;display:grid;gap:10px}
+.qbox .kicker{color:light-dark(#8a6500,#f2c94c);margin:0}.qbox .sm{margin-top:2px;max-width:70ch}
+.qrow{display:flex;gap:8px 16px;justify-content:space-between;align-items:flex-start;flex-wrap:wrap}.qrow .row{gap:8px}
+.tag.qtag{background:light-dark(#fff1c2,#3a3214);color:light-dark(#7a5900,#f2c94c)}
+.notice.qnote{border-left-color:var(--p3);background:light-dark(#fff8e1,#262111)}
+@media(max-width:600px){.lnkadd{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}#lkName,#lkRole{grid-column:1/-1}}
+.thr{list-style:none;padding:0;margin:8px 0 0;display:grid;gap:10px}.thr li{display:grid;gap:6px}
+.nfx{display:grid;gap:6px;padding-top:10px;margin-top:10px;border-top:1px solid var(--line)}.nfx input{flex:1;min-width:0}
+.selfix{position:absolute;z-index:60;box-shadow:0 6px 18px rgba(0,0,0,.22)}
 </style>
 </head>
 <body>
@@ -218,8 +238,9 @@ label.f.inl{flex-direction:row;align-items:center;gap:6px}label.f.inl input{widt
   <a href="#changes" data-v="changes">Lore changes <span class="badge" id="pend" hidden></span></a>
   <a href="#ask" data-v="ask">Ask</a>
   <a href="#table" data-v="table">Table</a>
-  <a href="#notes" data-v="notes" hidden>My notes</a>
+  <a href="#notes" data-v="notes" hidden>Notes</a>
  </nav>
+ <button type="button" class="btn small pvbtn" id="pvBtn" data-a="playerView" hidden title="See this page as your players see it"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M1.8 10S5 4.6 10 4.6 18.2 10 18.2 10 15 15.4 10 15.4 1.8 10 1.8 10z" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="10" cy="10" r="2.6" fill="currentColor"/></svg><span>Player view</span></button>
  <button class="btn small install" id="install" data-a="install" hidden>Install as app</button>
  <claude-share></claude-share>
 </div></header>
@@ -231,3 +252,5 @@ label.f.inl{flex-direction:row;align-items:center;gap:6px}label.f.inl input{widt
 <script src="app.js"></script>
 </body>
 </html>
+
+</body></html>

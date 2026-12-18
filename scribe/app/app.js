@@ -261,11 +261,12 @@ function connections(e) { // its own links, then the ones other entries hold to 
 // Strict: a connection reaches players only when the DM shows it (the button on the entry, or approving the lore change
 // that made it in a recap) or its spoiler is learned, and only when both ends are entries the players know. Connections
 // from notes, imports or the DM's own edits stay hidden until then.
+// What the DM shows, shows: if the entry at the other end is still hidden, players get its name only, never its entry.
 function linkShown(e, l, t = linkTo(l, e)) {
-  if (!t || t.id === e.id || !known(t) || !known(e)) return false;
+  if ((t && t.id === e.id) || !known(e)) return false;
   if (l.secret) return !!secretsOf(e).find(x => x.id === l.xid)?.revealed;
   if (typeof l.show === 'boolean') return l.show;
-  return l.src === 'session';
+  return l.src === 'session' && !!t && known(t);
 }
 // a faction is no secret once someone the players know openly belongs to it: it joins their codex, so its name can be opened.
 // Only entries they know count, so one faction never opens another.
@@ -1977,10 +1978,11 @@ function connBox(e) { // family, close friends, enemies and quests; links other 
   const cs = connections(e);
   const row = c => {
     const nm = c.other ? `<a href="#entry-${esc(c.other.id)}">${esc(c.name)}</a>` : `<b>${esc(c.name)}</b>`, hold = c.own ? e : c.other;
-    const sx = c.l.secret && secretsOf(hold).find(x => x.id === c.l.xid), shown = c.own && linkShown(e, c.l);
-    const tags = [c.role && `<span class="tiny mu">${esc(c.role)}</span>`, c.l.secret ? `<span class="tag hostile">${EYE_OFF} secret${sx?.revealed ? ', learned' : ''}</span>` : c.own && shown ? `<span class="tag completed">players see it${c.role && !pubRole(c.l) ? ', not its role' : ''}</span>` : '',
+    const sx = c.l.secret && secretsOf(hold).find(x => x.id === c.l.xid), shown = c.own ? linkShown(e, c.l) : linkShown(c.other, c.l, e);
+    const tags = [c.role && `<span class="tiny mu">${esc(c.role)}</span>`, c.l.secret ? `<span class="tag hostile">${EYE_OFF} secret${sx?.revealed ? ', learned' : ''}</span>` : shown ? `<span class="tag completed">players see it${c.other && !known(c.other) ? `, by name only (${esc(c.other.name)} is hidden)` : ''}${c.role && !pubRole(c.l) ? ', not its role' : ''}</span>` : !known(hold) ? `<span class="tiny mu">${esc(hold.name)} is hidden from players, so this is too</span>` : '',
       !c.own ? `<span class="tiny mu">· on ${esc(c.other.name)}'s entry</span>` : c.l.src === 'vault' ? '<span class="tiny mu">· from your vault</span>' : c.l.src === 'notes' ? '<span class="tiny mu">· from your notes</span>' : c.l.no != null ? `<span class="tiny mu">· session ${esc(c.l.no)}</span>` : ''].filter(Boolean).join(' ');
-    const acts = c.own ? `${c.l.secret ? '' : `<button type="button" class="btn small ghost fh" data-linkshow="${esc(c.l.id)}">${shown ? 'Hide from players' : 'Show to players'}</button>`}<button type="button" class="btn small ghost dg fh" data-unlink="${esc(c.l.id)}" aria-label="Remove the link to ${esc(c.name)}">Remove</button>` : '';
+    const showBtn = c.l.secret || !c.l.id ? '' : `<button type="button" class="btn small ghost fh" data-linkshow="${esc(c.l.id)}" data-holder="${esc(hold.id)}">${shown ? 'Hide from players' : 'Show to players'}</button>`;
+    const acts = !c.own ? showBtn : `${showBtn}<button type="button" class="btn small ghost dg fh" data-unlink="${esc(c.l.id)}" aria-label="Remove the link to ${esc(c.name)}">Remove</button>`;
     return `<div class="lnk"><span>${nm} ${tags}</span>${acts ? `<span class="lnkacts">${acts}</span>` : ''}</div>`;
   };
   return `<fieldset class="pubbox"><legend>Connections</legend>
@@ -3685,7 +3687,8 @@ document.addEventListener('click', async e => {
     e.links = links(e).filter(x => x.id !== l.id);
     const sx = l.secret && secretsOf(e).find(y => y.id === l.xid); if (sx && !sx.revealed && sx.src === 'link') e.secrets = secretsOf(e).filter(y => y.id !== sx.id);
   });
-  if (d.linkshow) return entryEdit(fid(), e => { const l = links(e).find(x => x.id === d.linkshow); if (!l || l.secret) return false; l.show = !linkShown(e, l); });
+  if (d.linkshow) { const hid = d.holder || fid(); return entryEdit(hid, e => { const l = links(e).find(x => x.id === d.linkshow); if (!l || l.secret) return false; l.show = !linkShown(e, l);
+    if (l.show && !known(e)) toast(`${e.name} is hidden from players, so they will see this once you show ${e.name}.`, 6000); }); }
   if (d.line) return lineSpeaker(+d.line);
   if (d.apply) { t.disabled = true; return applyChange(d.apply); }
   if (d.reject) { const c = S.changes.find(x => x.id === d.reject); return save(`${P.changes(S.cid)}/${c.id}`, {...c, state: 'rejected'}); }

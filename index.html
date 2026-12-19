@@ -11,6 +11,7 @@ main{overflow:auto;padding:0 18px 20px;height:100vh}.tab{display:none}.tab.on{di
 button,select,input,textarea{font:inherit;color:var(--tx)}
 button,.btn{background:var(--p2);border:1px solid var(--line);border-radius:6px;min-height:40px;padding:6px 12px;cursor:pointer}
 button.pri{background:var(--br);color:#1a1405;border-color:var(--br);font-weight:600}.dg{color:var(--red)}
+textarea{resize:vertical;line-height:1.45;overflow-wrap:anywhere}textarea.tall{font-size:1.15em;line-height:1.6;padding:12px 14px;border:2px solid var(--br);background:var(--p);overscroll-behavior:contain}
 input,select,textarea{background:#101216;border:1px solid var(--line);border-radius:6px;padding:7px;min-height:40px}
 .mu,small{color:var(--mu)}.tools,.top,.bh,.fls{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
 .top{position:sticky;top:0;z-index:30;background:var(--bg);padding:10px 0;border-bottom:1px solid var(--line);margin-top:0}
@@ -304,4 +305,40 @@ async function auto(k,url){try{const r=await fetch(url);if(!r.ok)return;merge(k,
 (async()=>{try{const b=await get('board');if(b&&b.board)S=b;raw.mon=(await get('mon'))||[];raw.spell=(await get('spell'))||[];raw.hb=(await get('hb'))||[]}catch{}
  if(!raw.mon.length)await auto('mon','all-monsters.json');if(!raw.spell.length)for(const f of['srd-5.2-spells.json','all-spells.json']){if(raw.spell.length)break;await auto('spell',f)}
  reindex();hydrate(S.board);render();refreshAll()})();
+
+/* Text boxes fit their words: an empty box keeps its starting size, a box with text grows to show it,
+   up to about 60% of the screen. Past that it scrolls and turns into a larger, easier-to-read "tall" box. */
+(() => {
+  const queued = new Set(); let raf = 0;
+  const cap = () => Math.max(240, Math.round((window.visualViewport?.height || innerHeight) * 0.6));
+  function fit(t) {
+    if (!t.isConnected || !t.getClientRects().length) return;
+    const sy = scrollY, keep = t.scrollTop;
+    t.style.height = '';
+    const base = t.offsetHeight;
+    if (!t.value) { t.classList.remove('tall'); return; }
+    const measure = () => { t.style.height = '0px'; const cs = getComputedStyle(t); return t.scrollHeight + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth); };
+    let need = measure();
+    const max = cap();
+    if (need > max && !t.classList.contains('tall')) { t.classList.add('tall'); need = measure(); }
+    else if (need <= max * 0.8 && t.classList.contains('tall')) { t.classList.remove('tall'); need = measure(); }
+    const cs = getComputedStyle(t), extra = cs.boxSizing === 'border-box' ? 0 : parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);
+    t.style.height = (Math.max(base, Math.min(need, max)) - extra) + 'px';
+    t.scrollTop = keep;
+    if (scrollY !== sy) scrollTo(scrollX, sy);
+  }
+  const queue = t => { queued.add(t); if (!raf) raf = requestAnimationFrame(() => { raf = 0; const l = [...queued]; queued.clear(); l.forEach(fit); }); };
+  const all = (root = document) => root.querySelectorAll?.('textarea').forEach(queue);
+  document.addEventListener('input', e => { if (e.target.tagName === 'TEXTAREA') fit(e.target); }, true);
+  document.addEventListener('focusin', e => { if (e.target.tagName === 'TEXTAREA') queue(e.target); });
+  new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) { if (n.tagName === 'TEXTAREA') queue(n); else if (n.nodeType === 1) all(n); } })
+    .observe(document.body, { childList: true, subtree: true });
+  const d = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+  if (d?.set) Object.defineProperty(HTMLTextAreaElement.prototype, 'value', { ...d, set(v) { d.set.call(this, v); queue(this); } });
+  let w = innerWidth; const re = () => { if (innerWidth !== w) { w = innerWidth; all(); } };
+  addEventListener('resize', re); addEventListener('orientationchange', () => setTimeout(all, 200));
+  // Boxes inside tabs or sections that open later measure 0 while hidden: refit after any click.
+  document.addEventListener('click', () => setTimeout(all, 0), true);
+  all();
+})();
 </script></body></html>

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>DM Screen</title>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>DM Screen</title><meta name="claude:search" content="A Dungeon Master's screen for D&amp;D: initiative and encounter tracker, parties, monster stat blocks, spells, homebrew monsters and loot. Roll on ready-made loot tables, or describe a scene and build a themed loot table with Claude. Dark tabletop look with parchment stat blocks.">
 <style>
 :root{--bg:#14161b;--p:#1d2128;--p2:#262b34;--line:#38404d;--tx:#e9e3d3;--mu:#9a9686;--br:#c9a24b;--red:#c2503f;--grn:#7aa35f}
 *{box-sizing:border-box}html,body{height:100%;margin:0}
@@ -57,8 +57,8 @@ input,select,textarea{background:#101216;border:1px solid var(--line);border-rad
 <section id="t-spell" class="tab"><div class="tools"><label class="btn">📁 Import spell JSON<input type="file" accept=".json" hidden data-imp="spell"></label></div><div id="bs"></div></section>
 <section id="t-hb" class="tab"><div class="tools"><button class="pri" data-a="hbdl">⬇ Download homebrew-monsters.json</button><button data-a="hbcp">📋 Copy entries</button><span class="mu">Copied entries paste straight into the array in all-monsters.json.</span></div>
  <div id="hbl"></div><h3>Monster editor</h3><div id="hbf"></div></section>
-<section id="t-party" class="tab"><div class="tools"><button id="bkdl">⬇ Export backup</button><label class="btn">📁 Import backup<input type="file" accept=".json" hidden data-imp="backup"></label><span class="mu">Parties, tracker board, saved encounters and homebrew. Use this to move data to another browser or app.</span></div><div id="pt"></div></section>
-<section id="t-loot" class="tab"><div class="tools" id="lb"></div><div class="tools"><button class="dg" data-l="clear">Clear</button><button data-l="copy">📋 Copy for Obsidian</button></div><div id="ld"></div></section>
+<section id="t-party" class="tab"><div class="tools"><button id="bkdl">⬇ Export backup</button><label class="btn">📁 Import backup<input type="file" accept=".json" hidden data-imp="backup"></label><span class="mu">Parties, tracker board, saved encounters, loot tables and homebrew. Use this to move data to another browser or app.</span></div><div id="pt"></div></section>
+<section id="t-loot" class="tab"><div class="lg"><div id="ls"></div><div><h3>Quick rolls</h3><div class="tools" id="lb"></div><h3>Loot pile</h3><div class="tools"><button class="dg" data-l="clear">Clear</button><button data-l="copy">📋 Copy for Obsidian</button></div><div id="ld"></div></div></div></section>
 </main><div id="msg" hidden></div>
 <script src="loot-tables.js"></script>
 <script>
@@ -276,7 +276,7 @@ $('#t-hb').addEventListener('click',async e=>{const b=e.target.closest('[data-a]
 const LT=typeof lootTables!='undefined'?lootTables:{missing:['loot-tables.js not found next to index.html']};
 const LN={pocket:'Pocket Trash',salvage:'Salvage',minor:'Minor Cache',major:'Major Hoard'};let loot=[];
 $('#lb').innerHTML=Object.keys(LT).map(k=>`<button class="pri" data-r="${k}">Roll ${LN[k]||k}</button>`).join('');
-const lootDraw=()=>$('#ld').innerHTML=loot.length?loot.map((x,i)=>`<div class="lt"><span>${esc(x)}</span><button data-x="${i}">✕</button></div>`).join(''):'<p class="mu">Roll a table to stage loot here.</p>';
+const lootDraw=()=>$('#ld').innerHTML=loot.length?loot.map((x,i)=>`<div class="lt"><span>${esc(x)}</span><button data-x="${i}">✕</button></div>`).join(''):'<p class="mu">Roll a table and the loot lands here.</p>';
 $('#t-loot').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
  if(d.r){const t=LT[d.r];loot.push(t[Math.floor(Math.random()*t.length)])}else if(d.x)loot.splice(+d.x,1);else if(d.l=='clear')loot=[];
  else if(d.l=='copy'){if(!loot.length)return toast('Roll some loot first');let m=`> [!info] Loot Cache\n> [type:: loot]\n> [date:: ${new Date().toISOString().slice(0,10)}]\n>\n`+loot.map(x=>`> - [ ] ${x}\n`).join('');copy(m,'Copied for Obsidian')}lootDraw()});
@@ -285,12 +285,12 @@ const tab=t=>{$$('.tab').forEach(s=>s.classList.toggle('on',s.id=='t-'+t));$$('n
 $('nav').onclick=e=>{const b=e.target.closest('button');if(b)tab(b.dataset.t)};
 const refreshAll=()=>{BM.refresh();BS.refresh();hbDraw();hbForm();encDraw();lootDraw()};
 /* ---------- backup: export/import of all user data (parties, board, encounters, homebrew) ---------- */
-const backupDL=async()=>{const b={app:'dmscreen-backup',v:1,at:new Date().toISOString(),parties:await parties(),enc:await encs(),hb:raw.hb,board:{...S,board:strip(S.board)}},txt=JSON.stringify(b,null,2),name='dm-screen-backup-'+b.at.slice(0,10)+'.json';
+const backupDL=async()=>{const b={app:'dmscreen-backup',v:1,at:new Date().toISOString(),parties:await parties(),enc:await encs(),lootTables:await get('lootsets')||{},hb:raw.hb,board:{...S,board:strip(S.board)}},txt=JSON.stringify(b,null,2),name='dm-screen-backup-'+b.at.slice(0,10)+'.json';
  if(window.top!==window)return copy(txt,'Backup JSON copied');const l=document.createElement('a');l.href=URL.createObjectURL(new Blob([txt],{type:'application/json'}));l.download=name;l.click();setTimeout(()=>URL.revokeObjectURL(l.href),1000)};
 async function restoreBackup(f){try{const b=JSON.parse(await f.text());
  if(!b||b.app!=='dmscreen-backup'||typeof b.parties!=='object'||typeof b.enc!=='object'||!Array.isArray(b.hb)||!b.board||!Array.isArray(b.board.board))throw new Error('not a DM Screen backup file');
  if(!(await ask('Restore backup from '+(b.at||'unknown date')+'?',[],'Replace my data')))return;
- await set('parties',b.parties);await set('enc',b.enc);raw.hb=b.hb;await set('hb',raw.hb);reindex();
+ await set('parties',b.parties);await set('enc',b.enc);if(b.lootTables)await set('lootsets',b.lootTables);raw.hb=b.hb;await set('hb',raw.hb);reindex();
  S={board:b.board.board,active:b.board.active??-1,round:b.board.round??1};hydrate(S.board);await set('board',{...S,board:strip(S.board)});
  refreshAll();render();partyTab();toast('Backup restored')}catch(err){toast('Restore failed: '+err.message)}}
 $('#bkdl').onclick=backupDL;
@@ -304,4 +304,5 @@ async function auto(k,url){try{const r=await fetch(url);if(!r.ok)return;merge(k,
 (async()=>{try{const b=await get('board');if(b&&b.board)S=b;raw.mon=(await get('mon'))||[];raw.spell=(await get('spell'))||[];raw.hb=(await get('hb'))||[]}catch{}
  if(!raw.mon.length)await auto('mon','all-monsters.json');if(!raw.spell.length)for(const f of['srd-5.2-spells.json','all-spells.json']){if(raw.spell.length)break;await auto('spell',f)}
  reindex();hydrate(S.board);render();refreshAll()})();
-</script></body></html>
+</script>
+<script src="loot.js"></script></body></html>

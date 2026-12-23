@@ -55,7 +55,9 @@ claude-share{--claude-color:var(--bandink);--claude-background:#ffffff1f;--claud
 .btn.ghost{background:transparent}.btn.dg{color:var(--seal)}.btn.small{min-height:36px;padding:5px 11px;font-size:15px}
 .btn[disabled]{opacity:.5;cursor:not-allowed}
 input,select,textarea{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 11px;min-height:44px;font-size:16px;width:100%}
-textarea{min-height:110px;resize:vertical}
+textarea{min-height:110px;resize:vertical;line-height:1.5;overflow-wrap:anywhere}
+textarea.line{min-height:44px;resize:none}
+textarea.tall{font-size:18px;line-height:1.65;padding:14px 16px;border:2px solid var(--lapis);background:var(--panel);overscroll-behavior:contain}
 label.f{display:flex;flex-direction:column;gap:5px;font-size:14px;color:var(--mu)}label.f>span{color:var(--mu)}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.row.end{justify-content:flex-end}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
@@ -168,14 +170,14 @@ code{overflow-wrap:anywhere}
 .pubbox legend{font-family:var(--title);font-weight:700;font-size:19px;padding:0 6px}
 .pubbox h4{margin:6px 0 0;font-family:var(--title);font-size:17px}
 .check{display:flex;gap:9px;align-items:center;cursor:pointer;min-height:36px}.check input{width:auto;min-height:0;margin:0}
-.secret{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center}
+.secret{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:start}.secret>textarea{width:100%;min-width:0}.secret .side{display:flex;flex-direction:column;align-items:flex-end;gap:4px}@media (max-width:640px){.secret{grid-template-columns:1fr}.secret .side{align-items:flex-end}}
 .secret .st{font-size:13px;color:var(--mu);white-space:nowrap}.secret .st.ok{color:var(--ok);font-weight:700}
 .hist li.off{opacity:.55}.hist li.off::before{background:var(--mu)}
 .hist .fh{min-height:30px;padding:2px 9px;font-size:13px;margin-top:4px}
 .notes{display:grid;gap:12px}
 .note{border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;background:var(--bg);display:grid;gap:8px}
 .note h3{font-size:19px}
-.note .nb{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16em;overflow:hidden}
+.note .nb{white-space:pre-wrap;overflow-wrap:anywhere;max-height:min(60vh,40em);overflow:auto;overscroll-behavior:contain}
 .note.pn{border-left:3px solid var(--lapis)}
 .quick{display:grid;gap:8px}.quick textarea{min-height:76px}
 a.lk{color:inherit;text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--lapis) 55%,transparent);text-underline-offset:2px}

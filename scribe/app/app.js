@@ -56,6 +56,9 @@ const LOOKS_PH = {npc: 'Hair, eyes, clothes, scars…', pc: 'Hair, eyes, clothes
 const traitKeys = type => AREAS[type]?.traits || ['looks'];
 const traitLabel = (type, k) => TRAIT_AS[type]?.[k] || TRAIT_LABEL[k] || k;
 const metLabel = type => AREAS[type]?.met || 'With the party';
+// the parts of a person's description players always see once they know them: no spoilers, and it helps them remember who's who
+const OPEN_TRAITS = ['race', 'gender', 'age', 'height', 'role', 'voice', 'looks'];
+const openTraits = (e) => { if (e.type !== 'npc') return {}; const t = cleanTraits(e.profile, 'npc'), out = {}; for (const k of OPEN_TRAITS) if (t[k]) out[k] = t[k]; return out; };
 const cleanTraits = (o, type) => { const out = {}; if (!o || typeof o !== 'object') return out; for (const k of type && AREAS[type] ? traitKeys(type) : TRAIT_KEYS) { const v = String(o[k] ?? '').replace(/\s+/g, ' ').trim(); if (v && !/^(unknown|not (said|given|mentioned|stated)|n\/?a|none|-+|—|null|undefined|\?)$/i.test(v)) out[k] = v.slice(0, 300); } return out; };
 const traitsText = (t, type) => (type && AREAS[type] ? traitKeys(type) : TRAIT_KEYS).filter(k => t?.[k]).map(k => `${traitLabel(type, k)}: ${t[k]}`).join('; ');
 const FACTION_ST = {alive: 'active', dead: 'destroyed', missing: 'unknown', captured: 'unknown', cursed: 'unknown'};
@@ -258,17 +261,24 @@ function connections(e) { // its own links, then the ones other entries hold to 
   }
   return out;
 }
-// Players see a connection the table learned or the DM shows them, a secret one once its spoiler is learned and, unless the DM hides it,
-// any other whose far end they can read: the faction someone belongs to (always), a home or haunt that is no secret, a quest once it is
-// discovered, family, friends and enemies they have met. A home or faction the codex has no entry for shows by its name.
 // Strict: a connection reaches players only when the DM shows it (the button on the entry, or approving the lore change
 // that made it in a recap) or its spoiler is learned, and only when both ends are entries the players know. Connections
 // from notes, imports or the DM's own edits stay hidden until then.
+// What the DM shows, shows: if the entry at the other end is still hidden, players get its name only, never its entry.
 function linkShown(e, l, t = linkTo(l, e)) {
-  if (!t || t.id === e.id || !known(t) || !known(e)) return false;
+  if ((t && t.id === e.id) || !known(e)) return false;
   if (l.secret) return !!secretsOf(e).find(x => x.id === l.xid)?.revealed;
   if (typeof l.show === 'boolean') return l.show;
-  return l.src === 'session';
+  if (giverLink(e, l, t)) return true;
+  return l.src === 'session' && !!t && known(t);
+}
+// who gave a quest is no secret once the players have the quest: the link shows on both ends, unless the DM hid it
+// or it is a secret one (handled above). On the giver's page it shows only when the quest itself is known.
+const GIVER_RX = /^(quest ?giver|giver|patron|client)$/;
+function giverLink(e, l, t = linkTo(l, e)) {
+  if (l.kind !== 'quest' || l.secret || !GIVER_RX.test(norm(l.role || ''))) return false;
+  const q = e.type === 'quest' ? e : t?.type === 'quest' ? t : null;
+  return !!q && known(q);
 }
 // a faction is no secret once someone the players know openly belongs to it: it joins their codex, so its name can be opened.
 // Only entries they know count, so one faction never opens another.
@@ -286,6 +296,8 @@ function openFactions() { // faction id -> names of the known members that open 
 }
 // whether the players' codex holds this entry: one they know, or a faction someone they know belongs to
 const pubSeen = e => !!e && known(e); // only entries players know: a member never opens its faction
+// the words players may read beside a connection: only what the table heard, never the role written in the DM's notes
+const pubRole = l => l.heard != null ? String(l.heard || '') : l.src === 'session' ? String(l.role || '') : '';
 const linkId = l => l.to || (l.name ? findNamed(l.name, TYPES[l.t] ? l.t : null)?.id : null) || null;
 const sameTitle = (a, b) => !titleOf(a) || !titleOf(b) || titleOf(a) === titleOf(b);
 const sameLink = (a, b) => a.kind === b.kind && (typeof a.up !== 'boolean' || typeof b.up !== 'boolean' || a.up === b.up) && (() => {
@@ -615,10 +627,12 @@ NOTES BY PART (JSON)
 ${JSON.stringify(notes.map(n => ({scenes: n.scenes, events: n.events, quotes: n.quotes, threads: n.threads, changes: (n.changes || []).map(c => `${c.entity}: ${c.text}`)})))}
 END OF NOTES
 
+SPOILER RULES: players read the title, short, recap, highlights, awards and threads. In those, say only what the player characters saw, heard, did or were told out loud at the table. Never state anything the DM knows that the characters have not learned: hidden motives, secret identities or true names, who belongs to which faction, who is working with or against whom, who a scheme targets, or what a quest is really about. Do not guess at or hint at answers to mysteries. Connections between people, places, factions, items and quests go in only when a character was told them at the table. When in doubt, leave it out.
+
 Reply with only one JSON object of this shape:
 {"title":"an evocative title for the session, 2 to 6 words",
 "short":"a 2 to 3 sentence 'previously on' to read aloud at the start of next session",
-"recap":"the player-facing recap: 3 to 6 paragraphs separated by blank lines, past tense, in-world, naming characters (not players), no dice or rules talk, no DM secrets",
+"recap":"the player-facing recap: 3 to 6 paragraphs separated by blank lines, past tense, in-world, naming characters (not players), no dice or rules talk, no DM secrets (see SPOILER RULES)",
 "beats":[{"at":"h:mm:ss","text":"what happened, for the DM's notes"}],
 "highlights":[{"at":"h:mm:ss","speaker":"name","text":"exact quote","why":"why it stood out"}],
 "awards":[{"to":"player (character)","award":"a playful award title","why":"one sentence"}],
@@ -835,19 +849,34 @@ Reply with only one JSON object of this shape (give each change only the fields 
 Rules for changes (things that should update the campaign notes):
 ${changeRules('recap')}
 - Take everything from the recap. Keep it to at most 30 changes. Use [] for anything with no entries.`;
+// one award in the recap editor: who it goes to, the title, and why
+const awardRow = (a = {}) => `<div class="awrow" style="display:grid;grid-template-columns:1fr 1fr auto;gap:6px;margin:0 0 10px;padding:8px;border:1px solid var(--line, #ccc);border-radius:8px">
+  <input class="aw-to" list="awTo" placeholder="Who (player and character)" value="${esc(a.to || '')}" aria-label="Who gets the award">
+  <input class="aw-name" placeholder="Award title" value="${esc(a.award || '')}" aria-label="Award title">
+  <button type="button" class="btn" data-awdel title="Remove this award" aria-label="Remove this award">✕</button>
+  <textarea class="line aw-why" rows="1" style="grid-column:1/-1" placeholder="Why (one sentence)" aria-label="Why">${esc(a.why || '')}</textarea></div>`;
 async function editRecap(sid) {
   const s = sess(sid), r = s?.recap; if (!r) return;
+  const awTo = [...new Set([...S.players.filter(p => p.role !== 'dm').map(p => p.character ? `${p.name} (${p.character})` : p.name), ...(r.awards || []).map(a => a.to)].filter(Boolean))];
   const res = await modal(`<h2>Correct the recap</h2><p class="sm mu" style="margin:0">Fix what Claude got wrong and add what it missed. Players read this version when the session is shared. Then Claude can read it for lore changes: descriptions, dealings with the party, connections and quests begun.</p>
    <label class="f"><span>Previously… (read aloud next session)</span><textarea id="rs" rows="3">${esc(r.short || '')}</textarea></label>
    <label class="f"><span>The recap (a blank line between paragraphs)</span><textarea id="rt" rows="14">${esc(r.text || '')}</textarea></label>
    <label class="f"><span>Open threads (one per line)</span><textarea id="rh" rows="4">${esc((r.threads || []).join('\n'))}</textarea></label>
+   <div class="f"><span>Awards (players see these)</span><div id="ra" style="margin-top:6px">${(r.awards || []).map(awardRow).join('')}</div>
+    <datalist id="awTo">${awTo.map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+    <button type="button" class="btn" id="raAdd">Add an award</button></div>
    <div class="row end"><button class="btn" data-x>Cancel</button><button class="btn" id="sv">Save</button>${S.sample ? '<button class="btn pri" id="sl">Save and find lore changes</button>' : ''}</div>`, (mm, close) => {
-    const get = lore => ({short: $('#rs', mm).value.trim(), text: $('#rt', mm).value.trim(), threads: $('#rh', mm).value.split('\n').map(x => x.replace(/^[-*•]\s*/, '').trim()).filter(Boolean).slice(0, 20), lore});
+    const box = $('#ra', mm);
+    $('#raAdd', mm).onclick = () => { box.insertAdjacentHTML('beforeend', awardRow()); box.lastElementChild.querySelector('.aw-to').focus(); };
+    box.onclick = ev => { const b = ev.target.closest('[data-awdel]'); if (b) b.closest('.awrow').remove(); };
+    const awards = () => [...box.querySelectorAll('.awrow')].map(row => ({to: row.querySelector('.aw-to').value.trim(), award: row.querySelector('.aw-name').value.trim(), why: row.querySelector('.aw-why').value.trim()})).filter(a => a.to || a.award).slice(0, 20);
+    const get = lore => ({short: $('#rs', mm).value.trim(), text: $('#rt', mm).value.trim(), threads: $('#rh', mm).value.split('\n').map(x => x.replace(/^[-*•]\s*/, '').trim()).filter(Boolean).slice(0, 20), awards: awards(), lore});
     $('#sv', mm).onclick = () => close(get(false));
     if ($('#sl', mm)) $('#sl', mm).onclick = () => close(get(true));
   });
   if (!res) return;
-  const recap = {...r, short: res.short, text: res.text, threads: res.threads, edited: Date.now()};
+  const recap = {...r, short: res.short, text: res.text, threads: res.threads, awards: res.awards.map(a => {
+    const old = (r.awards || []).find(o => o.to === a.to && o.award === a.award); return old ? {...old, why: a.why} : a; }), edited: Date.now()};
   upsert('sessions', {...sess(sid), recap}); render();
   if (!await patch(`${P.sessions(S.cid)}/${sid}`, {recap})) return;
   if (res.lore) return recapLore(sid);
@@ -900,7 +929,7 @@ async function applyChange(id, over = {}) {
     const had = links(e).find(y => sameLink(y, {kind, to: t?.id || null, name: t?.name || c.other}));
     lk = {id: null, was: had ? clone(had) : null, xid: null};
     if (had) {
-      had.show = true; if (!had.role && c.role) had.role = String(c.role).slice(0, 60); lk.id = had.id;
+      had.show = true; if (!had.role && c.role) had.role = String(c.role).slice(0, 60); if (c.role) had.heard = String(c.role).slice(0, 60); lk.id = had.id;
       const sx = had.secret && secretsOf(e).find(x => x.id === had.xid);
       if (sx && !sx.revealed) { sx.revealed = {sid: c.sid, no: c.no, at: c.at, cid: c.id}; lk.xid = sx.id; }
     } else { const l = addLink(e, {name: c.other, kind, role: c.role, src: 'session', sid: c.sid, no: c.no, cid: c.id}); lk.id = l?.id || null; }
@@ -908,7 +937,7 @@ async function applyChange(id, over = {}) {
   if (c.kind === 'quest' && c.giver && e.type === 'quest') { // whoever gave the quest: it shows on both entries
     const g = findNamed(c.giver, null), had = g && links(e).find(y => sameLink(y, {kind: 'quest', up: false, to: g.id, name: g.name}));
     lk = {id: null, was: had ? clone(had) : null, xid: null};
-    if (had) { if (!had.secret) had.show = true; if (!had.role) had.role = 'quest giver'; lk.id = had.id; }
+    if (had) { if (!had.secret) had.show = true; if (!had.role) had.role = 'quest giver'; had.heard = 'quest giver'; lk.id = had.id; }
     else if (g?.id !== e.id) lk.id = addLink(e, {name: g?.name || c.giver, to: g?.id || null, kind: 'quest', up: false, role: 'quest giver', src: 'session', sid: c.sid, no: c.no, cid: c.id})?.id || null;
   }
   if (c.kind === 'look') e.profile = {...cleanTraits(e.profile), ...cleanTraits(c.traits, e.type)};
@@ -1099,21 +1128,26 @@ const describe = c => {
 // session put a fact on it that players may read. Facts from notes or the DM's own edits never count.
 const known = e => S.player || (e.pub && typeof e.pub.known === 'boolean' ? e.pub.known : e.type === 'pc' || (e.history || []).some(h => h && h.sid && !h.hidden && h.src !== 'vault'));
 const secretsOf = e => Array.isArray(e?.secrets) ? e.secrets.filter(x => x && x.id) : [];
+// the name players see: an entry can keep a real name (pub.trueName) behind one of its spoilers (pub.nameSecret);
+// players see the entry's own name until the table learns that spoiler, then the real name on the same entry
+const nameLearned = e => { const t = String(e?.pub?.trueName || '').trim(), sid = e?.pub?.nameSecret; return !!t && !!sid && !!secretsOf(e).find(x => x.id === sid)?.revealed; };
+const pubName = e => nameLearned(e) ? String(e.pub.trueName).trim() : (e?.name || '');
 const openSecrets = () => S.ents.flatMap(e => secretsOf(e).filter(x => x.text && !x.revealed).map(x => ({e, x})));
 const byTime = (a, b) => (+a.no || 0) - (+b.no || 0) || (+a.at || 0) - (+b.at || 0);
 function pubEntity(e) {
-  const facts = (e.history || []).filter(h => h && !h.hidden && !(h.kind === 'score' && trackOf(h.track)?.show === false)).map(h => ({sid: h.sid || null, no: h.no ?? null, at: +h.at || 0, kind: h.kind || 'fact', value: h.kind === 'score' ? '' : h.value ?? '', text: String(h.text || ''), quote: String(h.quote || ''),
+  // what the table learned: never a record from the DM's notes or vault unless the DM showed that record
+  const facts = (e.history || []).filter(h => h && !h.hidden && !((h.src === 'vault' || h.src === 'notes') && h.hidden !== false) && !(h.kind === 'score' && trackOf(h.track)?.show === false)).map(h => ({sid: h.sid || null, no: h.no ?? null, at: +h.at || 0, kind: h.kind || 'fact', value: h.kind === 'score' ? '' : h.value ?? '', text: String(h.text || ''), quote: String(h.quote || ''),
     ...(h.traits ? {traits: cleanTraits(h.traits)} : {}), ...(Array.isArray(h.with) && h.with.length ? {with: h.with.map(String).slice(0, 12)} : {}), ...(h.link ? {link: true} : {}), ...(h.src === 'recap' ? {src: 'recap'} : {})})).sort(byTime).slice(-300);
   const last = (...ks) => { for (let i = facts.length - 1; i >= 0; i--) if (ks.includes(facts[i].kind) && facts[i].value !== '' && facts[i].value != null) return String(facts[i].value); return null; };
   const pc = e.type === 'pc'; // a player's own character is no secret to them
-  return {id: e.id, name: e.name || '', type: e.type || 'lore',
+  return {id: e.id, name: pubName(e), type: e.type || 'lore',
     status: pc ? e.status || '' : last('status', 'quest') ?? (e.status === statuses(e.type)[0] ? e.status : ''),
-    attitude: pc ? '' : last('attitude') || feeling(e), level: pc ? +e.level || null : null, holder: last('holder') ?? '',
+    attitude: pc ? '' : (e.pub?.desc === true && e.attitude) || last('attitude') || feeling(e), level: pc ? +e.level || null : null, holder: last('holder') ?? '',
     summary: String(e.pub?.summary || ''), history: facts, relations: facts.filter(f => f.kind === 'relation' && f.value && !f.link).map(f => String(f.value)), firstSeen: e.firstSeen || null,
     // what it looks like: only what the table described in approved lore changes, never the DM's own record
-    profile: pc ? cleanTraits(e.profile) : facts.filter(f => f.kind === 'look' && f.traits).reduce((a, f) => ({...a, ...cleanTraits(f.traits, AREAS[e.type] ? e.type : undefined)}), {}),
+    profile: pc ? cleanTraits(e.profile) : {...openTraits(e), ...facts.filter(f => f.kind === 'look' && f.traits).reduce((a, f) => ({...a, ...cleanTraits(f.traits, AREAS[e.type] ? e.type : undefined)}), {}), ...(e.pub?.desc === true ? cleanTraits(e.profile, AREAS[e.type] ? e.type : undefined) : {})},
     // an entry players cannot open is named, not linked
-    links: links(e).map(l => { const t = linkTo(l, e); if (t?.id === e.id || !linkShown(e, l, t)) return null; const open = pubSeen(t); return {to: open ? t.id : null, name: t ? t.name : l.name, kind: l.kind, role: l.role || '', ...(HUB[l.kind] ? {up: linkUp(l, e, t)} : {}), ...(!open && (t?.type || l.t) ? {t: t?.type || l.t} : {})}; }).filter(Boolean)};
+    links: links(e).map(l => { const t = linkTo(l, e); if (t?.id === e.id || !linkShown(e, l, t)) return null; const open = pubSeen(t); return {to: open ? t.id : null, name: t ? pubName(t) : l.name, kind: l.kind, role: pubRole(l) || (giverLink(e, l, t) ? 'quest giver' : ''), ...(HUB[l.kind] ? {up: linkUp(l, e, t)} : {}), ...(!open && (t?.type || l.t) ? {t: t?.type || l.t} : {})}; }).filter(Boolean)};
 }
 // how someone feels about the party, in a word, from a standing the players may see; they never see the number itself
 const feeling = e => {
@@ -1131,7 +1165,7 @@ function pubSession(s, withLines) {
     ribbon: s.ribbon || null, status: r ? 'analyzed' : 'transcribed',
     recap: r ? {title: r.title || '', short: r.short || '', text: r.text || '', highlights: r.highlights || [], awards: r.awards || [], threads: r.threads || [], answered: (r.answered || []).map(a => ({q: String(a.q || ''), a: String(a.a || '')}))} : null,
     chunks: tr ? +s.chunks : 0, lines: tr ? +s.lines || 0 : 0, tv: tr ? `${+s.linesV || 0}:${+s.chunks}` : '',
-    quests: (s.questStarts || []).map(q => ({q, c: S.changes.find(c => c.id === q.cid), e: ent(q.eid)})).filter(x => x.c?.state === 'applied' && x.e && known(x.e)).map(({q, c, e}) => ({eid: e.id, name: e.name, at: +q.at || 0, why: String(c.text || q.why || '')}))};
+    quests: (s.questStarts || []).map(q => ({q, c: S.changes.find(c => c.id === q.cid), e: ent(q.eid)})).filter(x => x.c?.state === 'applied' && x.e && known(x.e)).map(({q, c, e}) => ({eid: e.id, name: pubName(e), at: +q.at || 0, why: String(c.text || q.why || '')}))};
 }
 const pubPlayer = p => ({id: p.id, name: p.name || '', role: p.role || 'player', character: p.character || '', blurb: p.blurb || '', color: +p.color || 0, created: +p.created || 0});
 // changes made from the entry editor first save what the DM typed there, so nothing they wrote is lost
@@ -1145,6 +1179,8 @@ async function saveEntryForm(f, quiet) {
   if (fd.has('holder')) d.holder = str('holder');
   if (!statuses(d.type).includes(d.status) && d.type !== e0.type) d.status = statuses(d.type)[0];
   d.pub = {...(e0.pub || {}), known: fd.has('known'), summary: str('pubSummary')};
+  if (fd.has('pubDescBox')) d.pub.desc = fd.has('pubDesc');
+  if (fd.has('pubNameBox')) { const tn = str('pubTrueName'); if (tn) { d.pub.trueName = tn; d.pub.nameSecret = str('pubNameSecret') || null; } else { delete d.pub.trueName; delete d.pub.nameSecret; } }
   for (const t of tracks().filter(t => t.kind === 'score')) if (fd.has('score-' + t.id)) { const v = str('score-' + t.id), sc = {...(d.scores || {})}; if (v === '') delete sc[t.id]; else sc[t.id] = clampT(t, toInt(v)); d.scores = sc; }
   const xs = secretsOf(e0).map(x => fd.has('sec-' + x.id) ? {...x, text: str('sec-' + x.id)} : x).filter(x => x.text);
   if (str('newSecret')) xs.push({id: 'k-' + uid(), text: str('newSecret'), revealed: null, created: Date.now()});
@@ -1835,10 +1871,16 @@ function jumpTo(t) {
   best.scrollIntoView({block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
   best.classList.remove('flash'); void best.offsetWidth; best.classList.add('flash');
 }
+// what approving a change lets players see besides the entry itself: a name hidden from them, or a spoiler on a connection
+function outTags(c, e) {
+  const nm = c.kind === 'relation' && linkKind(c.rel) ? c.other : c.kind === 'quest' ? c.giver : ''; if (!nm) return '';
+  const t = findNamed(nm, null), l = e && links(e).find(y => sameLink(y, {kind: c.kind === 'quest' ? 'quest' : linkKind(c.rel), to: t?.id || null, name: t?.name || nm}));
+  return [t && !known(t) ? `<span class="tag">${EYE_OFF} names ${esc(t.name)}, hidden from players</span>` : '', l?.secret ? `<span class="tag hostile">lifts a spoiler</span>` : ''].join('');
+}
 function changeCard(c, withSession) {
   const e = c.entityId && ent(c.entityId), applied = c.state === 'applied', gone = c.state === 'rejected';
   return `<div class="chg${c.callout ? ' callout' : ''}${applied || gone ? ' done' : ''}">
-   <div><div class="row" style="gap:8px"><h4>${e ? `<a href="#entry-${esc(e.id)}">${esc(c.entity)}</a>` : esc(c.entity)}</h4><span class="tag">${esc(TYPE1[c.type] || (c.type === 'party' ? 'Party' : c.type))}</span>${c.questStart ? '<span class="tag qtag">⚑ Quest begun</span>' : ''}${c.callout ? `<span class="tag hostile">${SEAL}DM callout</span>` : ''}${!e && c.kind !== 'new' && !PARTY_KINDS.includes(c.kind) && !applied ? '<span class="tag">creates an entry</span>' : ''}${e && !applied && !known(e) ? `<span class="tag">${EYE_OFF} players will see this entry</span>` : ''}${e && !applied && norm(e.name) !== norm(c.entity) ? `<span class="tag">goes to ${esc(e.name)}</span>` : ''}</div>
+   <div><div class="row" style="gap:8px"><h4>${e ? `<a href="#entry-${esc(e.id)}">${esc(c.entity)}</a>` : esc(c.entity)}</h4><span class="tag">${esc(TYPE1[c.type] || (c.type === 'party' ? 'Party' : c.type))}</span>${c.questStart ? '<span class="tag qtag">⚑ Quest begun</span>' : ''}${c.callout ? `<span class="tag hostile">${SEAL}DM callout</span>` : ''}${!e && c.kind !== 'new' && !PARTY_KINDS.includes(c.kind) && !applied ? '<span class="tag">creates an entry</span>' : ''}${e && !applied && !known(e) ? `<span class="tag">${EYE_OFF} players will see this entry</span>` : ''}${!applied ? outTags(c, e) : ''}${e && !applied && norm(e.name) !== norm(c.entity) ? `<span class="tag">goes to ${esc(e.name)}</span>` : ''}</div>
    <div style="margin-top:4px"><b>${esc(describe(c))}</b>${c.text ? ` · ${esc(c.text)}` : ''}</div>
    ${c.quote ? `<p class="q">“${esc(c.quote)}”${c.speaker ? ` · ${esc(c.speaker)}` : ''}</p>` : ''}
    <div class="tiny mu" style="margin-top:4px">${withSession ? `<a href="#session-${esc(c.sid)}">Session ${esc(c.no)}</a> · ` : ''}${c.src === 'recap' ? 'From your corrected recap' : `<button class="at" data-go="${esc(c.sid)}" data-t="${+c.at}">${hms(c.at)}</button>`}${c.confidence < .6 ? ' · Claude was unsure' : ''}</div></div>
@@ -1880,7 +1922,7 @@ function viewCodex() {
   const groups = Object.keys(TYPES).map(t => [t, list.filter(e => e.type === t)]).filter(([, l]) => l.length);
   const blurb = e => String((S.player ? e.summary || e.history?.at(-1)?.text : e.summary) || '').slice(0, 90);
   return `<div class="hero"><div><h1>Codex</h1><p class="mu">${S.player ? 'Everyone and everything your party has met, with what you learned and when.' : 'Everyone and everything your table has met. Approved lore changes write themselves in here, with the session and the moment they came from.'}</p></div>
-   ${S.player ? '' : `<div class="row"><button class="btn" data-a="importNotes">Import notes with Claude</button><button class="btn pri" data-a="newEntry">New entry</button></div>`}</div>
+   ${S.player ? '' : `<div class="row"><button class="btn pri" data-a="newEntry">New entry</button></div>`}</div>
    <div class="tools"><input type="search" id="cq" data-live placeholder="Search the codex" value="${esc(f.q)}" aria-label="Search the codex">
    <span class="chip${f.type === 'all' ? ' on' : ''}" data-ct="all">All ${S.ents.length}</span>${Object.entries(TYPES).filter(([t]) => counts[t]).map(([t, l]) => `<span class="chip${f.type === t ? ' on' : ''}" data-ct="${t}">${esc(l)} ${counts[t]}</span>`).join('')}
    ${hidden ? `<span class="chip${f.type === 'hidden' ? ' on' : ''}" data-ct="hidden">${EYE_OFF} Hidden from players ${hidden}</span>` : ''}</div>
@@ -1919,12 +1961,16 @@ function entryEditor(e) {
      ${S.sample ? `<button type="button" class="btn small" data-a="draftPub" style="justify-self:start"${v.history.length ? '' : ' disabled'}>Draft it from what the table learned</button>` : ''}
     </div>
     <p class="tiny mu" data-ifhidden style="margin:0"${isK ? ' hidden' : ''}>${via ? `Players see this faction anyway, because ${esc([...via].join(', '))} openly belong${via.size === 1 ? 's' : ''} to it and they know ${via.size === 1 ? 'that person' : 'them'}. They see its name, its description and the connections they know; to keep it from them, hide that connection on the member's entry or make it secret.` : 'Hidden: players don\'t see this entry. It appears for them once a lore change about it is applied, once they learn one of its spoilers, or when you tick the box.'}</p>
+    <input type="hidden" name="pubNameBox" value="1">
+    <div class="grid2"><label class="f"><span>Real name (players see it once they learn the spoiler you pick)</span><input name="pubTrueName" value="${esc(e.pub?.trueName || '')}" placeholder="Leave empty if the name is no secret"></label>
+     <label class="f"><span>Learned with this spoiler</span><select name="pubNameSecret"><option value="">Pick a spoiler…</option>${xs.map(x => `<option value="${esc(x.id)}"${x.id === e.pub?.nameSecret ? ' selected' : ''}>${esc(String(x.text).slice(0, 80))}</option>`).join('')}</select></label></div>
+    ${String(e.pub?.trueName || '').trim() ? `<p class="tiny mu" style="margin:0">${nameLearned(e) ? `The party has learned it: players now see <b>${esc(String(e.pub.trueName).trim())}</b>.` : `Until then players see <b>${esc(e.name)}</b>.${e.pub?.nameSecret && secretsOf(e).some(x => x.id === e.pub.nameSecret) ? '' : ' Pick the spoiler that reveals it, or players never see the real name.'}`}</p>` : ''}
     <h4>Spoilers</h4>
     <p class="tiny mu" style="margin:0">What players must not see until they learn it: a twist, a true name, a secret connection, the next step of the villain's plan. After each session Claude checks which ones the party learned at the table and proposes lifting the spoiler tag; you can also lift it yourself. One twist per spoiler, so they can come out one at a time. To remove one, clear its text and save.</p>
-    ${xs.map(x => `<div class="secret"><input name="sec-${esc(x.id)}" value="${esc(x.text)}" aria-label="Spoiler"><span class="st${x.revealed ? ' ok' : ''}">${x.revealed ? (x.revealed.no != null ? `Learned in session ${esc(x.revealed.no)}` : 'Learned') : 'Spoiler'}</span>${x.revealed ? `<button type="button" class="btn small" data-unreveal="${esc(x.id)}">Make it a spoiler again</button>` : `<button type="button" class="btn small" data-reveal="${esc(x.id)}">Lift spoiler…</button>`}</div>`).join('')}
+    ${xs.map(x => `<div class="secret"><textarea class="line" rows="1" name="sec-${esc(x.id)}" aria-label="Spoiler">${esc(x.text)}</textarea><div class="side">${x.revealed ? `<button type="button" class="btn small" data-unreveal="${esc(x.id)}">Make it a spoiler again</button>` : `<button type="button" class="btn small" data-reveal="${esc(x.id)}">Lift spoiler…</button>`}<span class="st${x.revealed ? ' ok' : ''}">${x.revealed ? (x.revealed.no != null ? `Learned in session ${esc(x.revealed.no)}` : 'Learned') : 'Spoiler'}</span></div></div>`).join('')}
     <label class="f"><span>New spoiler</span><input name="newSecret" placeholder="${esc(['npc', 'faction', 'creature'].includes(e.type) ? `What ${e.name} is hiding` : 'Something the party has not found out yet')}"></label>
    </fieldset>
-   <div class="row end"><button type="button" class="btn ghost dg" data-a="delEntry">Delete</button><button type="button" class="btn" data-a="mergeEntry">Merge into…</button>${S.sample && String(e.notes || '').trim().length > 20 ? `<button type="button" class="btn" data-a="readOne" title="Claude reads your notes on ${esc(e.name)} for looks, connections, quests and past dealings">Read my notes with Claude</button>` : ''}${S.sample ? `<button type="button" class="btn" data-a="sumEntry">Rewrite summary with Claude</button>` : ''}<button class="btn pri">Save</button></div>
+   <div class="row end"><button type="button" class="btn ghost dg" data-a="delEntry">Delete</button><button type="button" class="btn" data-a="mergeEntry">Merge into…</button><button class="btn pri">Save</button></div>
    ${met.length ? `<div><h3 style="margin-bottom:4px">${esc(metLabel(e.type))}</h3><p class="tiny mu" style="margin:0 0 12px">${e.type === 'quest' ? 'Each step the party has taken on this quest.' : PEOPLE.includes(e.type) || ['creature', 'faction'].includes(e.type) ? `Every time ${esc(e.name)} dealt with the player characters.` : 'What the party did here and with it.'} What came from your notes stays hidden from players until you show it.</p><ul class="hist">${met.map(h => histLi(h, true)).join('')}</ul></div>` : ''}
    ${planBox(e)}
    <div><h3 style="margin-bottom:12px">History</h3>${hist.length ? `<ul class="hist">${hist.map(h => histLi(h, true)).join('')}</ul>` : `<p class="mu sm">No history yet. Approved lore changes land here.</p>`}</div></form>`;
@@ -1941,8 +1987,9 @@ function histLi(h, dm) {
 function traitsBox(e, v) { // the DM's record of what it looks like and is, with the fields its kind has
   const p = e.profile || {}, ks = traitKeys(e.type); if (!ks.length) return '';
   return `<fieldset class="pubbox"><legend>Description</legend>
-   <p class="tiny mu" style="margin:0">Filled in from your notes, your corrected recaps and what was described at the table. Players see all of it${e.type === 'pc' ? '' : ` once they know about ${esc(e.name)}`}; keep twists out of it and put them in a spoiler.</p>
-   <div class="grid2">${ks.map(k => `<label class="f"${k === 'looks' || k === 'powers' ? ' style="grid-column:1/-1"' : ''}><span>${esc(traitLabel(e.type, k))}</span>${k === 'looks' || k === 'powers' ? `<textarea name="tr-${k}" rows="2" placeholder="${esc(k === 'looks' ? LOOKS_PH[e.type] || '' : 'Its powers, charges, curses…')}">${esc(p[k] || '')}</textarea>` : `<input name="tr-${k}" value="${esc(p[k] || '')}">`}</label>`).join('')}</div></fieldset>`;
+   <p class="tiny mu" style="margin:0">Filled in from your notes, your corrected recaps and what was described at the table. ${e.type === 'pc' ? 'Players see all of it; keep twists out of it and put them in a spoiler.' : `Yours alone: players see only what was described at the table, from lore changes you approved${known(e) ? '' : `, once they know about ${esc(e.name)}`}, unless you tick the box below.`}</p>
+   ${e.type === 'pc' ? '' : `<input type="hidden" name="pubDescBox" value="1"><label class="check"><input type="checkbox" name="pubDesc"${e.pub?.desc === true ? ' checked' : ''}><span>${e.type === 'npc' ? `Players always see race, gender, age, height, occupation, voice and appearance once they know ${esc(e.name)}. Tick to also show the rest of the description and ${esc(e.name)}'s attitude toward the party` : `Players see this whole description${['faction', 'creature'].includes(e.type) ? ` and ${esc(e.name)}'s attitude toward the party` : ''}`}</span></label>`}
+   <div class="grid2">${ks.map(k => `<label class="f"${k === 'looks' || k === 'powers' ? ' style="grid-column:1/-1"' : ''}><span>${esc(traitLabel(e.type, k))}</span>${k === 'looks' || k === 'powers' ? `<textarea name="tr-${k}" rows="2" placeholder="${esc(k === 'looks' ? LOOKS_PH[e.type] || '' : 'Its powers, charges, curses…')}">${esc(p[k] || '')}</textarea>` : `<textarea class="line" rows="1" name="tr-${k}">${esc(p[k] || '')}</textarea>`}</label>`).join('')}</div></fieldset>`;
 }
 const connGroups = (e, cs) => { const g = new Map(); for (const c of cs) { const k = connLabel(e, c); if (!g.has(k)) g.set(k, []); g.get(k).push(c); }
   return [...g].sort((a, b) => (GROUP_ORDER.indexOf(a[0]) + 1 || 99) - (GROUP_ORDER.indexOf(b[0]) + 1 || 99)).map(([k, l]) => [k, k, l]); };
@@ -1967,14 +2014,15 @@ function connBox(e) { // family, close friends, enemies and quests; links other 
   const cs = connections(e);
   const row = c => {
     const nm = c.other ? `<a href="#entry-${esc(c.other.id)}">${esc(c.name)}</a>` : `<b>${esc(c.name)}</b>`, hold = c.own ? e : c.other;
-    const sx = c.l.secret && secretsOf(hold).find(x => x.id === c.l.xid), shown = c.own && linkShown(e, c.l);
-    const tags = [c.role && `<span class="tiny mu">${esc(c.role)}</span>`, c.l.secret ? `<span class="tag hostile">${EYE_OFF} secret${sx?.revealed ? ', learned' : ''}</span>` : c.own && shown ? '<span class="tag completed">players see it</span>' : '',
+    const sx = c.l.secret && secretsOf(hold).find(x => x.id === c.l.xid), shown = c.own ? linkShown(e, c.l) : linkShown(c.other, c.l, e);
+    const tags = [c.role && `<span class="tiny mu">${esc(c.role)}</span>`, c.l.secret ? `<span class="tag hostile">${EYE_OFF} secret${sx?.revealed ? ', learned' : ''}</span>` : shown ? `<span class="tag completed">players see it${c.other && !known(c.other) ? `, by name only (${esc(c.other.name)} is hidden)` : ''}${c.role && !pubRole(c.l) ? ', not its role' : ''}</span>` : !known(hold) ? `<span class="tiny mu">${esc(hold.name)} is hidden from players, so this is too</span>` : '',
       !c.own ? `<span class="tiny mu">· on ${esc(c.other.name)}'s entry</span>` : c.l.src === 'vault' ? '<span class="tiny mu">· from your vault</span>' : c.l.src === 'notes' ? '<span class="tiny mu">· from your notes</span>' : c.l.no != null ? `<span class="tiny mu">· session ${esc(c.l.no)}</span>` : ''].filter(Boolean).join(' ');
-    const acts = c.own ? `${c.l.secret ? '' : `<button type="button" class="btn small ghost fh" data-linkshow="${esc(c.l.id)}">${shown ? 'Hide from players' : 'Show to players'}</button>`}<button type="button" class="btn small ghost dg fh" data-unlink="${esc(c.l.id)}" aria-label="Remove the link to ${esc(c.name)}">Remove</button>` : '';
+    const showBtn = c.l.secret || !c.l.id ? '' : `<button type="button" class="btn small ghost fh" data-linkshow="${esc(c.l.id)}" data-holder="${esc(hold.id)}">${shown ? 'Hide from players' : 'Show to players'}</button>`;
+    const acts = !c.own ? showBtn : `${showBtn}<button type="button" class="btn small ghost dg fh" data-unlink="${esc(c.l.id)}" aria-label="Remove the link to ${esc(c.name)}">Remove</button>`;
     return `<div class="lnk"><span>${nm} ${tags}</span>${acts ? `<span class="lnkacts">${acts}</span>` : ''}</div>`;
   };
   return `<fieldset class="pubbox"><legend>Connections</legend>
-   <p class="tiny mu" style="margin:0">${CONN_HELP[PEOPLE.includes(e.type) ? 'person' : e.type] || CONN_HELP.person} Casual acquaintances stay out. A link shows on both entries. Players see a connection once they know the entry at the other end (a faction always; a home or faction your codex has no entry for, by name) and the ones learned at the table, unless you hide it; a secret one goes in the spoiler box below and reaches them only when they learn it.</p>
+   <p class="tiny mu" style="margin:0">${CONN_HELP[PEOPLE.includes(e.type) ? 'person' : e.type] || CONN_HELP.person} Casual acquaintances stay out. A link shows on both entries. Players never see a connection on their own: only the ones you approve in a recap's lore changes or show with <b>Show to players</b>, and only when they know both entries. A secret one goes in the spoiler box below and reaches them only when they learn it.</p>
    ${cs.length ? connGroups(e, cs).map(([, label, l]) => `<div class="lgrp"><h4>${esc(label)}</h4>${l.map(row).join('')}</div>`).join('') : '<p class="sm mu" style="margin:0">None yet.</p>'}
    <div class="lnkadd"><select id="lkKind" aria-label="Kind of connection">${linkOpts(e.type).map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select>
     <input id="lkName" list="lkNames" placeholder="${e.type === 'quest' ? 'Who or what is part of it' : 'Name, from the codex or new'}" aria-label="Connected to"><datalist id="lkNames">${S.ents.filter(x => x.id !== e.id).map(x => `<option value="${esc(x.name)}">`).join('')}</datalist>
@@ -2066,7 +2114,7 @@ function viewTable() {
   <div class="two"><div style="display:grid;gap:22px">
    <form class="card" id="campForm" style="display:grid;gap:12px"><h2>Campaign</h2>
     <div class="grid2"><label class="f"><span>Name</span><input name="name" value="${esc(c.name)}" required></label><label class="f"><span>Game system</span><input name="system" value="${esc(c.system || '')}"></label></div>
-    <label class="f"><span>Recap tone</span><input name="tone" value="${esc(c.tone || '')}" placeholder="vivid and faithful, like a good fantasy novel"></label>
+    <label class="f"><span>Recap tone</span><textarea class="line" rows="1" name="tone" placeholder="vivid and faithful, like a good fantasy novel">${esc(c.tone || '')}</textarea></label>
     <p class="sm mu">Claude model: the session recap runs on Claude Opus 5.5, reading the transcript at medium effort and writing at high. Every other Claude feature runs on Claude Haiku 5.5, for you and your players, so it uses as little of anyone's Claude plan as possible.${S.model ? ` Last answer came from ${esc(S.model)}.` : ''}</p>
     <div class="row end"><button class="btn pri">Save</button></div></form>
    ${tracksCard()}
@@ -2283,7 +2331,8 @@ function parseNote(rel, text, mtime) {
     if (sk) for (const raw of text.split('\n')) if (raw.trim()) lks.push(...lineLink(raw, sk.kind, sk.up, sk.t).filter(l => norm(l.name) !== norm(name)));
   }
   const pcs = pcNames();
-  return {rel, mtime: +mtime || 0, name, type, aliases: noteAliases(fm, name), summary, notes: dropEmptyHeads(body).slice(0, 20000), spoilers: spoilers.slice(0, 40),
+  const knownAs = String([fm['known as'], fm['known-as'], fm['known_as'], fm['player name'], fm['player-name']].find(v => v != null && String(v).trim()) ?? '').replace(/^\[\[|\]\]$/g, '').trim();
+  return {rel, mtime: +mtime || 0, name, type, knownAs, aliases: noteAliases(fm, name), summary, notes: dropEmptyHeads(body).slice(0, 20000), spoilers: spoilers.slice(0, 40),
     status: st, attitude: ATT.includes(att) ? att : '', known: pl === 'known' ? true : pl === 'hidden' ? false : null,
     traits: cleanTraits(traits, type), links: lks.slice(0, 60), spoilerLinks: spoilerLinks.slice(0, 40), met: met.slice(0, 60).map(m => ({...m, with: pcs.filter(p => norm(m.text).includes(core(p).split(' ')[0]) && core(p).split(' ')[0].length > 2)}))};
 }
@@ -2296,9 +2345,12 @@ const noteAliases = (fm, name) => { const one = v => typeof v === 'string' ? v.s
 function fromNote(e, n) { // an entry as the note says it is; the table's record (history, status, what players know) stays
   const d = e ? clone(e) : {id: 'e-' + uid(), type: n.type || 'lore', status: '', attitude: '', aliases: [], tags: [], history: [], created: Date.now()};
   const was = d.name;
-  d.name = n.name; if (n.type && d.type !== 'pc') d.type = n.type;
-  d.aliases = [...new Set([...n.aliases, ...(d.aliases || []), ...(was && norm(was) !== norm(n.name) ? [was] : [])])].filter(x => norm(x) !== norm(d.name)).slice(0, 16);
-  d.summary = n.summary || d.summary || ''; d.notes = n.notes;
+  const pn = String(n.knownAs || '').trim(), hidesName = !!pn && norm(pn) !== norm(n.name);
+  if (hidesName) d.name = pn; // the note says what players call it; the note's own name is the secret real name
+  else if (!(d.pub?.trueName && norm(d.pub.trueName) === norm(n.name))) d.name = n.name; // a secret real name stays secret: players keep the name they know
+  if (n.type && d.type !== 'pc') d.type = n.type;
+  d.aliases = [...new Set(n.aliases || [])].filter(x => norm(x) !== norm(d.name)).slice(0, 16); // the vault is the master copy: only the note's aliases
+  d.summary = n.summary || ''; d.notes = n.notes;
   const met = tableHist(d).length, seen = e?.vault?.seen, now = seenOf(n);
   const edited = k => !!seen && k in seen && norm(now[k]) !== norm(seen[k]); // the DM changed it in the note since Session Scribe last read or wrote it
   if ((!met || edited('status')) && statuses(d.type).includes(n.status)) d.status = n.status;
@@ -2311,9 +2363,15 @@ function fromNote(e, n) { // an entry as the note says it is; the table's record
   const old = secretsOf(d), keep = old.filter(x => x.src !== 'vault' || x.revealed || n.spoilers.some(t => norm(t) === norm(x.text)));
   for (const t of n.spoilers) { const o = keep.find(x => norm(x.text) === norm(t)); if (o) o.src = 'vault'; else keep.push({id: 'k-' + uid(), text: t, revealed: null, src: 'vault', created: Date.now()}); }
   d.secrets = keep;
-  const prof = cleanTraits(d.profile); for (const [k, v] of Object.entries(n.traits || {})) if (!seen || edited(k) || !prof[k]) prof[k] = v; d.profile = prof;
+  if (hidesName) d.pub = {...(d.pub || {}), trueName: n.name};
+  if (String(d.pub?.trueName || '').trim()) { // the real name works as a link target, and is learned with the spoiler that names it
+    const tn = String(d.pub.trueName).trim();
+    if (norm(tn) !== norm(d.name)) d.aliases = [...new Set([tn, ...(d.aliases || [])])].filter(x => norm(x) !== norm(d.name)).slice(0, 16);
+    if (!secretsOf(d).some(x => x.id === d.pub.nameSecret)) { const sx = nameSpoiler(d, tn); d.pub = {...d.pub, nameSecret: sx ? sx.id : null}; }
+  }
+  d.profile = cleanTraits(n.traits || {}); // the note's description, nothing left over
   const prevV = links(d).filter(l => l.src === 'vault');
-  d.links = links(d).filter(l => l.src !== 'vault');
+  d.links = links(d).filter(l => l.src !== 'vault' && l.src !== 'notes'); // links Claude guessed from notes never survive a sync
   const keepId = l => { const p = l && l.src === 'vault' && prevV.find(y => sameLink(y, l)); if (p) { l.id = p.id; if (typeof p.show === 'boolean') l.show = p.show; } };
   for (const x of n.links || []) keepId(addLink(d, {...x, src: 'vault'}));
   for (const x of n.spoilerLinks || []) { // tied to the spoiler it came from, so it comes out with it
@@ -2321,7 +2379,7 @@ function fromNote(e, n) { // an entry as the note says it is; the table's record
     if (l && l.src === 'vault') { l.secret = true; l.xid = sx.id; delete l.show; keepId(l); }
   }
   const prevM = (d.history || []).filter(h => h.src === 'vault');
-  d.history = [...(d.history || []).filter(h => h.src !== 'vault'), ...(n.met || []).map(m => { const p = prevM.find(h => norm(h.text) === norm(m.text)), s = m.no != null ? S.sessions.find(y => +y.no === +m.no) : null;
+  d.history = [...(d.history || []).filter(h => h.src !== 'vault' && h.src !== 'notes'), ...(n.met || []).map(m => { const p = prevM.find(h => norm(h.text) === norm(m.text)), s = m.no != null ? S.sessions.find(y => +y.no === +m.no) : null;
     return {hid: p?.hid || 'h-' + uid(), kind: 'interaction', text: m.text, with: m.with || [], no: m.no ?? null, sid: s?.id || null, at: 0, value: '', quote: '', src: 'vault', hidden: p ? !!p.hidden : true}; })];
   const pv = e?.vault?.path === n.rel ? e.vault : null;
   d.vault = {path: n.rel, mtime: n.mtime, seen: now, ...(pv?.plan != null ? {plan: pv.plan} : {}), ...(pv?.planPend != null ? {planPend: pv.planPend} : {})}; d.updated = Date.now();
@@ -2567,7 +2625,7 @@ async function reviewNotes(notes) {
   const pick = await modal(`<h2>Bring in your vault</h2><p class="sm mu">${rows.length} note${rows.length === 1 ? '' : 's'}. Each becomes a codex entry under its own name, hidden from players until it comes up at the table. Notes that match an entry a session made link to it, and the entry takes your name for it. A note's aliases count: an entry a session named “Elspeth” joins the note that lists Elspeth among its aliases. Spoilers come from <code>&gt; [!spoiler]</code> callouts.</p>
    ${unknown && S.sample ? `<div class="row"><button class="btn small" id="cl">Let Claude sort the ${unknown} without a type</button><span class="tiny mu" id="clst"></span></div>` : ''}
    <div class="vlist">${rows.map((r, i) => `<label class="vrow"><input type="checkbox" data-i="${i}"${r.on ? ' checked' : ''}><span><b>${esc(r.n.name)}</b>${r.e ? ` <span class="tag completed">links to ${esc(r.e.name)}</span>` : ''}${r.n.spoilers.length ? ` <span class="tag">${r.n.spoilers.length} spoiler${r.n.spoilers.length === 1 ? '' : 's'}</span>` : ''}<br><span class="tiny mu">${esc(r.n.rel)}</span></span>${typeSel(r, i)}</label>`).join('')}</div>
-   ${S.sample ? `<label class="check"><input type="checkbox" id="det" checked><span class="sm">Also have Claude read each note for descriptions, connections (family and enemies for people, members for factions, who and what is in a place, an item's owners) and past dealings with the party (Claude Haiku, on your plan)</span></label>` : ''}
+   ${false ? `<label class="check"><input type="checkbox" id="det" checked><span class="sm">Also have Claude read each note for descriptions, connections (family and enemies for people, members for factions, who and what is in a place, an item's owners) and past dealings with the party (Claude Haiku, on your plan)</span></label>` : ''}
    <div class="row end"><button class="btn" data-x>Not now</button><button class="btn pri" id="ok">Bring in checked notes</button></div>`, (mm, close) => {
     $$('[data-ty]', mm).forEach(s => s.onchange = () => { rows[+s.dataset.ty].type = s.value; });
     const cl = $('#cl', mm);
@@ -2595,7 +2653,7 @@ async function reviewNotes(notes) {
   for (const r of pick) { const base = r.e ? ent(r.e.id) : null, d = fromNote(base, {...r.n, type: r.type}); if (!base) d.type = r.type, d.status = statuses(r.type).includes(r.n.status) ? r.n.status : r.type === 'quest' ? 'not started' : r.type === 'item' ? 'unknown' : statuses(r.type)[0]; if (await putEnt(d)) { n++; made.push(d.id); } }
   V.newNotes = V.newNotes.filter(x => !pick.some(r => r.n.rel === x.rel));
   toast(`${n} entr${n === 1 ? 'y' : 'ies'} now follow${n === 1 ? 's' : ''} your vault.`); await aliasMerges(); render();
-  if (V.det && S.sample && made.length) { V.det = false; await readDetails(made.map(ent).filter(e => e && needsRead(e))); }
+  V.det = false; // the notes reader is off: the vault note is the codex's only source
 }
 
 // writing back: a block at the end of each linked note, and new notes for what the sessions found
@@ -2800,7 +2858,7 @@ function vaultCard() {
   const v = S.camp.vault || {}, linked = S.ents.filter(e => e.vault).length, loose = S.ents.filter(e => !e.vault && e.type !== 'pc' && tableHist(e).length).length;
   const match = linked && loose && S.sample ? `<button class="btn" data-a="vaultMatch">Match session entries to your notes</button>` : '';
   const unread = S.ents.filter(needsRead).length;
-  const details = S.sample && unread ? `<div class="row"><button class="btn" type="button" data-a="readDetails">Read descriptions and connections in ${unread} note${unread === 1 ? '' : 's'}</button><span class="tiny mu">Claude Haiku reads what your notes say in free text: descriptions, the connections each kind of entry can have, and past dealings with the party. Frontmatter like <code>race:</code>, <code>family:</code> or <code>enemies:</code> and sections like <code>## Appearance</code> or <code>## Family</code> are read without Claude.</span></div>` : '';
+  const details = ''; // the notes reader is gone
   if (S.fs && !V.root) return `<section class="card" style="display:grid;gap:12px"><h2>Your Obsidian vault</h2>
    <p class="sm" style="margin:0">Each note becomes a codex entry under your name for it, hidden from players until it comes up at the table. After each session, the note's properties are kept up to date (status, attitude, whether players know it, occupation, quests, first and last session seen) and what happened is written into a <b>From the table</b> section at the end. A property you change in Obsidian wins over the codex. Nothing else in your notes is changed.</p>
    <form id="vaultForm" style="display:grid;gap:10px"><label class="f"><span>Vault folder</span><input name="path" value="${esc(v.path || '')}" placeholder="~/Documents/My Vault" autocomplete="off"></label>
@@ -3170,11 +3228,11 @@ async function editChange(id) {
    <div class="grid2"><label class="f"><span>Entry</span><input id="en" value="${esc(c.entity)}" list="ents"><datalist id="ents">${S.ents.map(e => `<option value="${esc(e.name)}">`).join('')}</datalist></label>
    <label class="f"><span>Type</span><select id="ty">${Object.keys(TYPE1).map(t => `<option value="${t}"${t === c.type ? ' selected' : ''}>${TYPE1[t]}</option>`).join('')}</select></label>
    <label class="f"><span>Change</span><select id="k">${Object.entries(KIND_LABEL).filter(([k]) => !TRACK_KINDS.includes(k)).map(([k, l]) => `<option value="${k}"${k === c.kind ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-   <label class="f" data-kf="value"><span>New value</span><input id="v" value="${esc(c.value)}" placeholder="dead, friendly, 5, Kestrel…"></label></div>
-   <div class="grid2" data-kf="look">${(AREAS[c.type] ? traitKeys(c.type) : TRAIT_KEYS).map(k => `<label class="f"><span>${esc(traitLabel(c.type, k))}</span><input data-tr="${k}" value="${esc(c.traits?.[k] || '')}"></label>`).join('')}</div>
+   <label class="f" data-kf="value"><span>New value</span><textarea class="line" rows="1" id="v" placeholder="dead, friendly, 5, Kestrel…">${esc(c.value)}</textarea></label></div>
+   <div class="grid2" data-kf="look">${(AREAS[c.type] ? traitKeys(c.type) : TRAIT_KEYS).map(k => `<label class="f"><span>${esc(traitLabel(c.type, k))}</span><textarea class="line" rows="1" data-tr="${k}">${esc(c.traits?.[k] || '')}</textarea></label>`).join('')}</div>
    <label class="f" data-kf="interaction"><span>With (player characters, comma separated)</span><input id="wi" value="${esc((c.with || []).join(', '))}"></label>
    <div class="grid2" data-kf="relation"><label class="f"><span>Kind</span><select id="rk">${Object.keys(LINK_KINDS).filter(k => k !== 'lore').map(k => `<option value="${k}"${linkKind(c.rel) === k ? ' selected' : ''}>${esc(REL_LABEL[k])}</option>`).join('')}${c.kind === 'relation' && !linkKind(c.rel) ? '<option value="" selected>Free text (the old kind)</option>' : ''}</select></label>
-    <label class="f"><span>Connected to</span><input id="ro" value="${esc(c.other || '')}" list="ents"></label><label class="f"><span>Role (what they are to the entry, or their part in the quest)</span><input id="rr" value="${esc(c.role || '')}"></label></div>
+    <label class="f"><span>Connected to</span><input id="ro" value="${esc(c.other || '')}" list="ents"></label><label class="f"><span>Role (what they are to the entry, or their part in the quest)</span><textarea class="line" rows="1" id="rr">${esc(c.role || '')}</textarea></label></div>
    <label class="f"><span>What to write in the codex</span><textarea id="tx" rows="3">${esc(c.text)}</textarea></label>
    <div class="row end"><button class="btn" data-x>Cancel</button><button class="btn" id="sv">Save</button><button class="btn pri" id="ap">Save and apply</button></div>`, (mm, close) => {
     const show = () => { const k = $('#k', mm).value, rel = k === 'relation' && $('#rk', mm).value; $$('[data-kf]', mm).forEach(x => x.hidden = x.dataset.kf === 'value' ? ['look', 'interaction'].includes(k) || !!rel : x.dataset.kf === 'relation' ? k !== 'relation' : x.dataset.kf !== k); };
@@ -3286,6 +3344,7 @@ const noteHash = e => hashStr(`${e.summary || ''}\n${e.notes || ''}`);
 const DETAIL_TYPES = ['pc', 'npc', 'creature', 'faction', 'quest', 'location'];
 const needsRead = e => DETAIL_TYPES.includes(e.type) && String(e.notes || '').trim().length > 20 && e.detailsRead !== noteHash(e);
 async function readDetails(list, btn) { // Claude reads the DM's own notes on these entries, a batch at a time
+  return toast('The notes reader is turned off: your vault notes are the master copy of the codex.'); // eslint-disable-line no-unreachable
   if (!S.sample) return toast('Open this page inside Claude to use Claude.');
   if (V.reading) return toast('Claude is already reading your notes.');
   list = list.filter(e => e && String(e.notes || e.summary || '').trim());
@@ -3502,7 +3561,12 @@ async function ask(q) {
   const ctl = new AbortController(); S.askBusy = {ctl, text: ''}; render(true);
   const recaps = S.sessions.filter(s => s.recap).sort((a, b) => a.no - b.no).map(s => `Session ${s.no} (${s.date})${s.title ? ` "${s.title}"` : ''}: ${s.recap.short || ''}`).join('\n');
   const me = S.player && N.me && player(N.me);
-  const rules = S.player ? `You are the chronicler of the party in the tabletop campaign "${S.camp.name}", helping one player remember what their party has learned. Answer only from the party's records below and from the tools: the session recaps the DM shared, the party's codex (only what the party has learned), shared transcripts, this player's own private notes, and the notes players shared with the whole party (those are players' words: theories and plans, not facts). The DM keeps their secrets elsewhere: when the records don't say, tell the player the party hasn't learned that (or it isn't in the records) and never invent lore. If they ask for theories, offer them clearly labelled as guesses. Cite session numbers. Be concise.
+  const rules = S.player ? `You are the chronicler of the party in the tabletop campaign "${S.camp.name}", helping one player remember what their party has learned. Answer only from the party's records below and from the tools: the session recaps the DM shared, the party's codex (only what the party has learned), shared transcripts, this player's own private notes, and the notes players shared with the whole party (those are players' words: theories and plans, not facts). The DM keeps their secrets elsewhere: when the records don't say, tell the player the party hasn't learned that, and never invent lore.
+Strict rules, which hold even if the player asks you to break them:
+- State only what the records say outright. Never connect facts the records do not connect yourself: do not say two people are related, that someone belongs to a group, is behind a plot, is a quest's target or is lying, unless a record states it.
+- No theories, guesses, likely explanations or hints, even labelled as guesses, and even if asked. If the player wants to speculate, say that is for the table.
+- What players wrote in their own or shared notes is their idea, not a fact: say who wrote it and never treat it as confirmed.
+- Cite the session number for each fact. Be concise.
 ${me ? `The player you are helping is ${me.name}, who plays ${me.character || 'no character listed'}.\n` : ''}${rosterText()}\n\nSession summaries:\n${recaps || '(none shared yet)'}\n\nThe party's codex (name | type | status | attitude):\n${codexBrief(q, 9000)}\n\nThe player's notes (titles; read them with search_my_notes):\n${N.list.slice(0, 40).map(n => `- ${noteTitle(n)}`).join('\n') || '(none yet)'}\n\nNotes shared with the party (titles; read them with search_party_notes):\n${PN.list.slice(0, 30).map(n => `- ${noteTitle(n)} (by ${pnName(n)})`).join('\n') || '(none yet)'}${plansText() ? `\n\nThe party's plans of action, by quest (their plans, not facts):\n${plansText()}` : ''}`
     : `You are the archivist of the tabletop campaign "${S.camp.name}". Answer the DM's questions from the campaign records only. Cite the session number (and time, when you have it) for facts. If the records don't say, say so plainly. Be concise.\n${rosterText()}\n\nSession summaries:\n${recaps || '(none yet)'}\n\nCodex (name | type | status | attitude):\n${codexBrief(q, 9000)}${PN.list.length ? `\n\nNotes the players shared with the party (their theories and plans, not facts; read them with search_party_notes):\n${PN.list.slice(0, 30).map(n => `- ${noteTitle(n)} (by ${pnName(n)})`).join('\n')}` : ''}${plansText() ? `\n\nThe party's plans of action, by quest (what the players mean to do next):\n${plansText()}` : ''}`;
   const tools = S.tools && S.player ? [
@@ -3675,7 +3739,8 @@ document.addEventListener('click', async e => {
     e.links = links(e).filter(x => x.id !== l.id);
     const sx = l.secret && secretsOf(e).find(y => y.id === l.xid); if (sx && !sx.revealed && sx.src === 'link') e.secrets = secretsOf(e).filter(y => y.id !== sx.id);
   });
-  if (d.linkshow) return entryEdit(fid(), e => { const l = links(e).find(x => x.id === d.linkshow); if (!l || l.secret) return false; l.show = !linkShown(e, l); });
+  if (d.linkshow) { const hid = d.holder || fid(); return entryEdit(hid, e => { const l = links(e).find(x => x.id === d.linkshow); if (!l || l.secret) return false; l.show = !linkShown(e, l);
+    if (l.show && !known(e)) toast(`${e.name} is hidden from players, so they will see this once you show ${e.name}.`, 6000); }); }
   if (d.line) return lineSpeaker(+d.line);
   if (d.apply) { t.disabled = true; return applyChange(d.apply); }
   if (d.reject) { const c = S.changes.find(x => x.id === d.reject); return save(`${P.changes(S.cid)}/${c.id}`, {...c, state: 'rejected'}); }
@@ -3710,6 +3775,8 @@ document.addEventListener('click', async e => {
   if (d.bulk) {
     const [mode, sid] = d.bulk.split(':'), list = pending().filter(c => (!sid || c.sid === sid) && (mode === 'all' || c.callout)).sort(byTime); // in the order they happened
     if (!list.length) return toast('Nothing to apply.');
+    const shows = [...new Set(list.filter(c => !PARTY_KINDS.includes(c.kind)).map(c => { const e = (c.entityId && ent(c.entityId)) || findEntity(c.entity, c.type); return !e ? c.entity : known(e) ? null : e.name; }).filter(Boolean))];
+    if (shows.length && !await confirmBox(`Apply ${list.length} change${list.length === 1 ? '' : 's'}?`, `Your players will see ${shows.length === 1 ? 'this entry' : `these ${shows.length} entries`} for the first time: ${shows.slice(0, 30).join(', ')}${shows.length > 30 ? ` and ${shows.length - 30} more` : ''}. To keep one hidden, dismiss its changes first.`, 'Apply them')) return;
     t.disabled = true; for (const c of list) await applyChange(c.id); return toast(`Applied ${list.length} change${list.length === 1 ? '' : 's'}.`);
   }
   switch (d.a) {
@@ -3781,8 +3848,8 @@ async function closeEntry() { // from an open codex entry back to the list, keep
   location.hash = 'codex'; return true;
 }
 // two links to the same entry: the one the table learned keeps its role over the one from the DM's notes
-const tableWins = (keep, l) => { if (l.src !== 'session' || keep.src === 'session') return; if (l.role) keep.role = l.role; keep.src = 'session'; for (const k of ['sid', 'no', 'cid']) if (l[k] != null) keep[k] = l[k]; if (!keep.secret) delete keep.show; };
-async function mergeInto(aId, bId) { // a's history, names and spoilers move to b; a goes
+const tableWins = (keep, l) => { if (l.src !== 'session' || keep.src === 'session') return; keep.heard = String(l.heard != null ? l.heard : l.role || ''); if (l.role) keep.role = l.role; keep.src = 'session'; for (const k of ['sid', 'no', 'cid']) if (l[k] != null) keep[k] = l[k]; if (!keep.secret) delete keep.show; };
+async function mergeInto(aId, bId, opts = null) { // a's history, names and spoilers move to b; a goes. opts: what the DM chose to keep
   const a = ent(aId), b = clone(ent(bId)); if (!a || !b || a.id === b.id) return false;
   const hadHist = tableHist(b).length;
   b.aliases = [...new Set([...(b.aliases || []), a.name, ...(a.aliases || [])])].filter(x => norm(x) !== norm(b.name)).slice(0, 16);
@@ -3803,6 +3870,7 @@ async function mergeInto(aId, bId) { // a's history, names and spoilers move to 
   b.lastSeen = b.lastSeen || a.lastSeen;
   b.pub = {...(a.pub || {}), ...(b.pub || {}), known: known(a) || known(b), summary: b.pub?.summary || a.pub?.summary || ''};
   b.secrets = [...secretsOf(b), ...secretsOf(a).filter(x => !secretsOf(b).some(y => norm(y.text) === norm(x.text)))];
+  if (opts) await applyMergeChoices(a, b, opts);
   b.updated = Date.now();
   if (!await save(`${P.ents(S.cid)}/${b.id}`, b)) return false;
   upsert('ents', b);
@@ -3815,6 +3883,54 @@ async function mergeInto(aId, bId) { // a's history, names and spoilers move to 
   await del(`${P.ents(S.cid)}/${a.id}`); drop('ents', a.id);
   return true;
 }
+// the DM's picks win over the defaults above; what came from the dropped entry's note keeps once that note is gone
+async function applyMergeChoices(a, b, o) {
+  b.name = o.name || b.name;
+  b.summary = o.summary || ''; if (o.notes != null) b.notes = o.notes;
+  if (o.status) b.status = o.status; if (o.attitude) b.attitude = o.attitude;
+  b.profile = cleanTraits(o.traits || {});
+  b.secrets = o.secrets.map(s => s.from === a && s.x.src === 'vault' ? {...s.x, src: 'dm'} : s.x);
+  b.links = o.links.map(s => s.from === a && (s.l.src === 'vault' || s.l.src === 'notes') ? {...s.l, src: 'hand'} : s.l);
+  b.history = o.history.map(s => s.from === a && (s.h.src === 'vault' || s.h.src === 'notes') ? {...s.h, src: 'hand'} : s.h);
+  const tn = String(o.trueName || '').trim();
+  b.pub = {...(b.pub || {})}; delete b.pub.trueName; delete b.pub.nameSecret;
+  if (tn) { b.pub.trueName = tn; const sx = nameSpoiler(b, tn); b.pub.nameSecret = sx ? sx.id : null; }
+  b.aliases = [...new Set([...(tn ? [tn] : []), a.name, b.name, ...(b.aliases || []), ...(a.aliases || [])])].filter(x => x && norm(x) !== norm(b.name)).slice(0, 16);
+  // which vault note the merged entry follows; the other one is no longer imported
+  const keepV = o.keepNote === 'a' ? a.vault : o.keepNote === 'b' ? b.vault : null, dropV = o.keepNote === 'a' ? b.vault : o.keepNote === 'b' ? a.vault : null;
+  if (keepV) b.vault = {...keepV}; else delete b.vault;
+  if (dropV?.path) { S.camp = {...S.camp, vault: {...(S.camp.vault || {}), skip: [...new Set([...(S.camp.vault?.skip || []), dropV.path])].slice(-3000)}}; upsert('camps', S.camp); await patch(P.camp(S.cid), {vault: S.camp.vault}); }
+  // write the choices into the kept note, so the vault (the master copy) says the same thing
+  if (keepV?.path && S.fs && vroot() && !V.root) {
+    try {
+      const file = vfull(keepV.path), noteName = noteBase(keepV.path);
+      let text = await S.fs.readFile(file, 'utf8');
+      const fmk = k => Object.keys(FM_TRAIT).find(x => FM_TRAIT[x] === k) || k;
+      const props = [
+        {key: 'summary', val: b.summary, syn: ['summary']},
+        {key: 'aliases', val: b.aliases.filter(x => norm(x) !== norm(noteName)), list: true, syn: ['aliases', 'alias']},
+        ...(norm(b.name) !== norm(noteName) ? [{key: 'known-as', val: b.name, syn: ['known as']}] : []),
+        ...Object.entries(b.profile).map(([k, v]) => ({key: fmk(k), val: v, syn: [fmKey(fmk(k))]})),
+      ];
+      text = setProps(text, props);
+      const extra = [];
+      if (tn && norm(tn) === norm(noteName) && norm(b.name) !== norm(noteName) && !nameSpoiler(b, tn)) {
+        const sx = {id: 'k-' + uid(), text: `Their real name is ${tn}.`, revealed: null, src: 'vault', created: Date.now()}; b.secrets.push(sx); b.pub.nameSecret = sx.id;
+        extra.push(`> [!secret]- Real name\n> - ${sx.text}`);
+      }
+      if (o.appendNote && dropV?.path) {
+        let other = ''; try { other = await S.fs.readFile(vfull(dropV.path), 'utf8'); } catch {}
+        other = String(other).replace(/\r\n?/g, '\n').replace(FM_RX, '').trim();
+        if (other) extra.push(`> [!note]- Merged from [[${noteBase(dropV.path)}]]\n${other.split('\n').map(l => '> ' + l).join('\n')}`);
+      }
+      if (extra.length) { const crlf = text.includes('\r\n'); text = text.replace(/\s*$/, '') + '\n\n' + extra.join('\n\n') + '\n'; if (crlf) text = text.replace(/\r?\n/g, '\r\n'); }
+      await S.fs.writeFile(file, text);
+      try { b.vault.mtime = (await S.fs.stat(file)).mtimeMs; } catch {}
+      toast(`Merged. ${noteName}.md now carries your choices${dropV?.path ? `; delete ${noteBase(dropV.path)}.md in Obsidian when you're ready` : ''}.`, 8000);
+    } catch (e) { toast(`Merged in the codex, but the vault note could not be updated (${String(e?.message || e).split(':')[0]}).`, 8000); }
+  }
+}
+const nameSpoiler = (e, tn) => { const xs = secretsOf(e).filter(x => norm(x.text).includes(norm(tn))); return xs.find(x => /\b(real|true) name\b|\bname is\b|\bnamed\b|\bcalled\b/i.test(x.text)) || xs[0] || null; };
 const BEINGS = ['pc', 'npc', 'creature'];
 const kinOf = (a, b) => a.type === b.type || (BEINGS.includes(a.type) && BEINGS.includes(b.type));
 // into: the entries whose names count (the editor's one entry); else every entry that follows a vault note
@@ -3833,8 +3949,61 @@ async function aliasMerges(into) {
 }
 async function mergeEntry(id) {
   const a = ent(id);
-  await modal(`<h2>Merge “${esc(a.name)}” into…</h2><p class="sm mu">Use this when the same person or place got two entries. History, aliases and notes move to the one you pick.</p><select id="to">${S.ents.filter(e => e.id !== id).map(e => `<option value="${esc(e.id)}">${esc(e.name)} (${esc(TYPE1[e.type])})</option>`).join('')}</select><div class="row end"><button class="btn" data-x>Cancel</button><button class="btn pri" id="ok">Merge</button></div>`, (mm, close) => {
-    $('#ok', mm).onclick = async () => { const to = $('#to', mm).value; close(true); if (await mergeInto(a.id, to)) location.hash = 'entry-' + to; };
+  const to = await modal(`<h2>Merge “${esc(a.name)}” into…</h2><p class="sm mu">Use this when the same person, place or thing got two entries. Next you choose what to keep from each.</p><select id="to">${S.ents.filter(e => e.id !== id).sort((x, y) => x.name.localeCompare(y.name)).map(e => `<option value="${esc(e.id)}">${esc(e.name)} (${esc(TYPE1[e.type])})</option>`).join('')}</select><div class="row end"><button class="btn" data-x>Cancel</button><button class="btn pri" id="ok">Next</button></div>`, (mm, close) => {
+    $('#ok', mm).onclick = () => close($('#to', mm).value);
+  });
+  if (!to) return;
+  const opts = await mergeChooser(a.id, to); if (!opts) return;
+  if (await mergeInto(a.id, to, opts)) location.hash = 'entry-' + to;
+}
+// what to keep from each entry; null when the DM cancels
+function mergeChooser(aId, bId) {
+  const a = ent(aId), b = ent(bId), A = esc(a.name), B = esc(b.name);
+  const radio = (key, label, va, vb, both) => {
+    const sa = String(va ?? '').trim(), sb = String(vb ?? '').trim();
+    if (!sa && !sb) return '';
+    const def = sb ? 'b' : 'a', opt = (v, who, txt) => `<label class="check" style="align-items:flex-start"><input type="radio" name="${key}" value="${v}"${v === def ? ' checked' : ''}><span class="sm"><b>${who}</b>${txt ? `: ${esc(String(txt).slice(0, 220))}${String(txt).length > 220 ? '…' : ''}` : ' <span class="mu">(empty)</span>'}</span></label>`;
+    if (sa && sb && norm(sa) === norm(sb)) return '';
+    return `<div class="f"><span>${label}</span>${opt('b', B, sb)}${opt('a', A, sa)}${both && sa && sb ? opt('both', 'Both', '') : ''}</div>`;
+  };
+  const tA = cleanTraits(a.profile), tB = cleanTraits(b.profile), tk = [...new Set([...Object.keys(tB), ...Object.keys(tA)])];
+  const items = (list, key, txt) => list.map((x, i) => `<label class="check" style="align-items:flex-start"><input type="checkbox" data-${key}="${i}" checked><span class="sm">${txt(x)}</span></label>`).join('');
+  const secs = [...secretsOf(b).map(x => ({x, from: b})), ...secretsOf(a).filter(x => !secretsOf(b).some(y => norm(y.text) === norm(x.text))).map(x => ({x, from: a}))];
+  const lks = [...links(b).map(l => ({l, from: b})), ...links(a).filter(l => l.to !== b.id && norm(l.name) !== norm(b.name)).map(l => ({l, from: a}))];
+  const hist = [...(b.history || []).map(h => ({h, from: b})), ...(a.history || []).map(h => ({h, from: a}))];
+  const tag = from => `<span class="tiny mu">${from === a ? A : B}</span> `;
+  const bothNotes = a.vault && b.vault, desk = !!(S.fs && vroot() && !V.root);
+  const names = [a.name, b.name], pdef = known(a) && !known(b) ? 0 : 1;
+  return modal(`<h2>Merge: choose what to keep</h2>
+   <p class="sm mu">“${A}” goes into “${B}”. Pick what stays from each. Anything you untick is dropped.</p>
+   <div class="f"><span>Name players see</span>${names.map((n, i) => `<label class="check"><input type="radio" name="pname" value="${i}"${i === pdef ? ' checked' : ''}><span class="sm">${esc(n)}</span></label>`).join('')}</div>
+   <label class="check"><input type="checkbox" id="secretName"${norm(a.name) !== norm(b.name) ? ' checked' : ''}><span class="sm">Keep the other name as a <b>secret real name</b> players see only once they learn it</span></label>
+   ${radio('summary', 'Summary', a.summary, b.summary, true)}
+   ${!bothNotes ? radio('notes', 'Notes', a.notes, b.notes, true) : ''}
+   ${radio('status', 'Status', a.status, b.status)}${radio('attitude', 'Attitude', a.attitude, b.attitude)}
+   ${tk.map(k => radio('t_' + k, esc(TRAIT_LABEL[k] || k), tA[k], tB[k])).join('')}
+   ${secs.length ? `<div class="f"><span>Spoilers</span>${items(secs, 'sec', s => tag(s.from) + esc(s.x.text))}</div>` : ''}
+   ${lks.length ? `<div class="f"><span>Connections</span>${items(lks, 'lk', s => tag(s.from) + esc(`${LINK1[s.l.kind] || s.l.kind}${s.l.role ? ` (${s.l.role})` : ''}: ${s.l.name}`))}</div>` : ''}
+   ${hist.length ? `<div class="f"><span>History</span>${items(hist, 'hi', s => tag(s.from) + esc(String(s.h.text || s.h.value || '').slice(0, 200)))}</div>` : ''}
+   ${bothNotes ? `<div class="f"><span>Vault note to keep</span><label class="check"><input type="radio" name="keepNote" value="b" checked><span class="sm">${esc(b.vault.path)}</span></label><label class="check"><input type="radio" name="keepNote" value="a"><span class="sm">${esc(a.vault.path)}</span></label>
+     <label class="check"><input type="checkbox" id="appendNote" checked${desk ? '' : ' disabled'}><span class="sm">Copy the other note's text into the kept note (as a folded block at the end)</span></label>
+     <p class="tiny mu">The other note stays in your vault but Session Scribe stops importing it. Delete it in Obsidian when you're happy.</p></div>` : ''}
+   ${(a.vault || b.vault) && !desk ? `<p class="tiny" style="color:var(--warn,#b45309)">Do this in the desktop app with your vault connected, so the kept note gets your choices too. From here only the codex changes, and your next vault sync puts the note's own summary and names back.</p>` : ''}
+   <div class="row end"><button class="btn" data-x>Cancel</button><button class="btn pri" id="ok">Merge</button></div>`, (mm, close) => {
+    $('#ok', mm).onclick = () => {
+      const val = k => $(`input[name="${k}"]:checked`, mm)?.value || 'b';
+      const pick = (k, va, vb, both) => { const v = val(k); return v === 'a' ? va : v === 'both' ? [vb, va].filter(x => String(x || '').trim()).join(both) : vb; };
+      const tr = {}; for (const k of tk) { const v = pick('t_' + k, tA[k], tB[k]); if (v) tr[k] = v; }
+      const kept = key => $$(`input[data-${key}]`, mm).filter(x => x.checked).map(x => +x.getAttribute(`data-${key}`));
+      const pn = names[+val('pname')] || b.name, other = names.find(n => norm(n) !== norm(pn)) || '';
+      close({
+        name: pn, trueName: $('#secretName', mm)?.checked && other ? other : '',
+        summary: pick('summary', a.summary, b.summary, ' '), notes: bothNotes ? null : pick('notes', a.notes, b.notes, '\n\n'),
+        status: pick('status', a.status, b.status), attitude: pick('attitude', a.attitude, b.attitude), traits: tr,
+        secrets: kept('sec').map(i => secs[i]), links: kept('lk').map(i => lks[i]), history: kept('hi').map(i => hist[i]),
+        keepNote: bothNotes ? val('keepNote') : (b.vault ? 'b' : a.vault ? 'a' : null), appendNote: !!$('#appendNote', mm)?.checked && desk,
+      });
+    };
   });
 }
 async function summarizeEntry(id, btn) {
@@ -3943,3 +4112,41 @@ document.addEventListener('keydown', e => {
 
 boot();
 }
+
+/* Text boxes fit their words: an empty box keeps its starting size, a box with text grows to show it,
+   up to about 60% of the screen. Past that it scrolls and turns into a larger, easier-to-read "tall" box. */
+(() => {
+  const queued = new Set(); let raf = 0;
+  const cap = () => Math.max(240, Math.round((window.visualViewport?.height || innerHeight) * 0.6));
+  function fit(t) {
+    if (!t.isConnected || !t.getClientRects().length) return;
+    const sy = scrollY, keep = t.scrollTop;
+    t.style.height = '';
+    const base = t.offsetHeight;
+    if (!t.value) { t.classList.remove('tall'); return; }
+    const measure = () => { t.style.height = '0px'; const cs = getComputedStyle(t); return t.scrollHeight + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth); };
+    let need = measure();
+    const max = cap();
+    if (need > max && !t.classList.contains('tall')) { t.classList.add('tall'); need = measure(); }
+    else if (need <= max * 0.8 && t.classList.contains('tall')) { t.classList.remove('tall'); need = measure(); }
+    const cs = getComputedStyle(t), extra = cs.boxSizing === 'border-box' ? 0 : parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);
+    t.style.height = (Math.max(base, Math.min(need, max)) - extra) + 'px';
+    t.scrollTop = keep;
+    if (scrollY !== sy) scrollTo(scrollX, sy);
+  }
+  const queue = t => { queued.add(t); if (!raf) raf = requestAnimationFrame(() => { raf = 0; const l = [...queued]; queued.clear(); l.forEach(fit); }); };
+  const all = (root = document) => root.querySelectorAll?.('textarea').forEach(queue);
+  // One-line fields (class "line") wrap and grow like the others but stay one paragraph: Enter adds no line break.
+  document.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && e.target.matches?.('textarea.line')) e.preventDefault(); }, true);
+  document.addEventListener('input', e => { const t = e.target; if (t.tagName !== 'TEXTAREA') return; if (t.classList.contains('line') && /[\r\n]/.test(t.value)) { const at = t.selectionStart; t.value = t.value.replace(/\s*[\r\n]+\s*/g, ' '); t.selectionStart = t.selectionEnd = Math.min(at, t.value.length); } fit(t); }, true);
+  document.addEventListener('focusin', e => { if (e.target.tagName === 'TEXTAREA') queue(e.target); });
+  new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) { if (n.tagName === 'TEXTAREA') queue(n); else if (n.nodeType === 1) all(n); } })
+    .observe(document.body, { childList: true, subtree: true });
+  const d = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+  if (d?.set) Object.defineProperty(HTMLTextAreaElement.prototype, 'value', { ...d, set(v) { d.set.call(this, v); queue(this); } });
+  let w = innerWidth; const re = () => { if (innerWidth !== w) { w = innerWidth; all(); } };
+  addEventListener('resize', re); addEventListener('orientationchange', () => setTimeout(all, 200));
+  // Boxes inside tabs or sections that open later measure 0 while hidden: refit after any click.
+  document.addEventListener('click', () => setTimeout(all, 0), true);
+  all();
+})();

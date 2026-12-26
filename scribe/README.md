@@ -28,6 +28,11 @@ recording ──► pipeline (local, free) ──► transcript.json ──► a
 1. **Record.** A phone in the middle of the table works. If you play on Discord, the free
    [Craig](https://craig.chat) bot records one track per person, so every line is named for
    certain.
+   **Around one table, a phone or mic per person is the most reliable.** Everyone records their own
+   file, named for them (`Preston.m4a`, `John.m4a`), and you zip the files as `Session 6.zip`. The
+   pipeline lines them up by sound (no clap needed), evens out louder and quieter phones, and gives
+   each sentence to the person whose mic heard it loudest. A middle mic can go in too, as
+   `table.m4a`. If a phone was interrupted, name the pieces `Aaron.m4a` and `Aaron 2.m4a`.
 2. **Transcribe**, either way:
    - **Claude Code (nothing to install):** start a Claude Code session on this repository and
      paste the prompt from the app's Table page, with a link to the recording. The

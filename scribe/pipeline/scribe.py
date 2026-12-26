@@ -338,6 +338,271 @@ class Engines:
         return spans
 
 
+# ----------------------------------------------------------------------------- several mics in one room
+HOP = 0.02                      # seconds per loudness frame
+HOP_N = int(HOP * SR)
+TABLE_MIC = {"table", "middle", "center", "centre", "room"}  # a mic nobody owns
+
+
+def track_name(stem: str) -> str:
+    """The person a track belongs to: "1-preston", "Preston 2" and "Preston session 5" are all Preston."""
+    n = re.sub(r"^\d+-", "", stem).replace("_", " ")
+    n = re.sub(r"(?i)\b(?:session|sess)\s*#?\d+", " ", n)
+    n = re.sub(r"(?i)(?:[\s\-]+(?:part\s*)?\(?\d{1,3}\)?)+\s*$", "", n)
+    n = " ".join(n.split()).strip(" -")
+    return n or stem
+
+
+def loudness(a: np.ndarray) -> np.ndarray:
+    """Level in dB of every 20 ms frame."""
+    n = len(a) // HOP_N
+    out = np.empty(n, np.float32)
+    for i in range(0, n, 50_000):  # in blocks, to keep memory low
+        x = a[i * HOP_N:min(n, i + 50_000) * HOP_N].reshape(-1, HOP_N)
+        out[i:i + len(x)] = 10 * np.log10(np.mean(np.square(x, dtype=np.float32), axis=1) + 1e-9)
+    return out
+
+
+def best_lag(ref: np.ndarray, x: np.ndarray):
+    """Where does x sit inside ref? (lag, correlation): the lag with the highest Pearson correlation."""
+    m, n = len(x), len(ref)
+    if m < 50 or n < m:
+        return 0, 0.0
+    x = x.astype(np.float64) - x.mean()
+    y = ref.astype(np.float64) - ref.mean()
+    size = 1 << int(np.ceil(np.log2(n + m)))
+    num = np.fft.irfft(np.fft.rfft(y, size) * np.conj(np.fft.rfft(x, size)), size)[: n - m + 1]
+    c1 = np.concatenate([[0.0], np.cumsum(y)])
+    c2 = np.concatenate([[0.0], np.cumsum(y * y)])
+    var = (c2[m:] - c2[:-m]) - (c1[m:] - c1[:-m]) ** 2 / m
+    corr = num / np.sqrt(np.maximum(var, 1e-6) * max(float(x @ x), 1e-6))
+    i = int(np.argmax(corr))
+    return i, float(corr[i])
+
+
+def align(ref: np.ndarray, env: np.ndarray, block: int = int(300 / HOP), slack: int = int(4 / HOP)):
+    """Line one mic's loudness up with the reference mic's. Returns (correlation, offsets): the frame
+    of this track heard at reference frame t is t - offset(t). The offset is followed in 5-minute
+    blocks because two phones' clocks slowly drift apart."""
+    probe = max(min(len(env), len(ref), 500), min(len(env) // 2, len(ref) // 2, int(600 / HOP)))
+    found = []
+    for at in (0.0, 0.25, 0.5, 0.75, 1.0):
+        s = int((len(env) - probe) * at)
+        lag, c = best_lag(ref, env[s:s + probe])
+        found.append((c, lag - s))
+    # One chance match is easy to find; the same mics at one table give the same answer all the way
+    # through, so at least three stretches must agree on where this track sits.
+    agree = [[j for j, (c, lag) in enumerate(found) if c >= 0.3 and abs(lag - found[i][1]) <= slack]
+             for i in range(len(found))]
+    anchor = max(range(len(found)), key=lambda i: (len(agree[i]), found[i][0]))
+    first = found[anchor][1]
+    corr = found[anchor][0] if len(agree[anchor]) >= 3 else 0.0
+    points = []
+    start = int((len(env) - probe) * (0.0, 0.25, 0.5, 0.75, 1.0)[anchor]) // block
+    nb = max(1, int(np.ceil(len(env) / block)))
+    for order in (range(start, nb), range(start - 1, -1, -1)):  # outwards from the surest place
+        guess = first
+        for b in order:
+            x = env[b * block:(b + 1) * block]
+            lo = max(0, b * block + guess - slack)
+            hi = min(len(ref), b * block + guess + len(x) + slack)
+            lag, c = best_lag(ref[lo:hi], x)
+            if c >= 0.3 and len(x) >= int(30 / HOP):
+                guess = lo + lag - b * block
+                points.append((b * block + len(x) // 2, guess))
+    if not points:
+        return corr, lambda t: np.full(len(t), first, np.int64)
+    points.sort()
+    at = np.array([p + o for p, o in points], np.float64)  # block centres on the reference timeline
+    off = np.array([o for _, o in points], np.float64)
+    return corr, lambda t: np.rint(np.interp(t, at, off)).astype(np.int64)
+
+
+def mic_gains(levels: np.ndarray, speech: np.ndarray) -> np.ndarray:
+    """How much hotter or quieter each mic records than the average, in dB. Estimated from every
+    person's speech weighted equally, so the one who talks most does not skew it."""
+    heard = np.where(np.isfinite(levels), levels, np.nan)[:, speech]
+    heard = heard[:, np.isfinite(heard).all(axis=0)]  # moments every mic was recording
+    g = np.zeros(len(levels))
+    if heard.shape[1] < 100:
+        return g
+    rel = heard - heard.mean(axis=0)
+    g = np.median(rel, axis=1)
+    for _ in range(8):
+        win = np.argmax(heard - g[:, None], axis=0)
+        med = [np.median(rel[:, win == j], axis=1) for j in range(len(g)) if (win == j).sum() >= 100]
+        if not med:
+            break
+        g = np.mean(med, axis=0)
+        g -= g.mean()
+    return g
+
+
+class Room:
+    """Recordings of one table from several mics, lined up on one timeline."""
+
+    def __init__(self, files, envs, work: Path):
+        self.files, self.work = files, work
+        names = [track_name(f.stem) for f in files]
+        table = [i for i, n in enumerate(names) if n.lower() in TABLE_MIC]
+        ref = table[0] if table else max(range(len(files)), key=lambda i: len(envs[i]))
+        self.n = len(envs[ref])
+        self.duration = self.n * HOP
+        t = np.arange(self.n)
+        self.tracks = []  # (file index, name, index into the file for every reference frame, level)
+        for i, env in enumerate(envs):
+            if i == ref:
+                corr, src = 1.0, t.copy()
+            else:
+                corr, offset = align(envs[ref], env)
+                src = t - offset(t)
+            if corr < 0.3:
+                log(f"  ! {files[i].name} does not sound like the same game as {files[ref].name}: left out")
+                continue
+            ok = (src >= 0) & (src < len(env))
+            level = np.full(self.n, -np.inf, np.float32)
+            level[ok] = env[src[ok]]
+            src[~ok] = -1
+            if i != ref:
+                mid = int(src[self.n // 2])
+                log(f"  {files[i].name}: lined up ({'starts' if mid < 0 else f'{(self.n // 2 - mid) * HOP:+.1f} s'},"
+                    f" match {corr:.2f})")
+            self.tracks.append((i, names[i], src, level))
+        self.people = list(dict.fromkeys(n for _, n, _, _ in self.tracks if n.lower() not in TABLE_MIC))
+        if len(self.people) < 2:
+            sys.exit("Need recordings from at least two people's mics that sound like the same game")
+
+    def judge(self):
+        """Per person loudness with each mic's own gain taken out."""
+        L = np.full((len(self.people), self.n), -np.inf, np.float32)
+        for _, name, _, level in self.tracks:
+            if name in self.people:
+                k = self.people.index(name)
+                L[k] = np.maximum(L[k], level)
+        top = L.max(axis=0)
+        floor = np.percentile(top[np.isfinite(top)], 10)
+        self.speech = top > floor + 10
+        self.gain = mic_gains(L, self.speech)
+        self.level = L - self.gain[:, None].astype(np.float32)
+
+    def best_audio(self) -> np.ndarray:
+        """One recording made of whichever mic hears the current speaker best."""
+        w = np.argmax(self.level, axis=0)
+        idx = np.where(self.speech, np.arange(self.n), 0)
+        w = w[np.maximum.accumulate(idx)]  # keep the same mic through silences
+        smooth = np.stack([np.convolve((w == k).astype(np.float32), np.ones(25, np.float32) / 25, mode="same")
+                           for k in range(len(self.people))])
+        w = np.argmax(smooth, axis=0)  # no flickering between mics
+        out = np.zeros(self.n * HOP_N, np.float32)
+        centres = (np.arange(self.n) + 0.5) * HOP_N
+        for i, name, src, level in self.tracks:
+            if name not in self.people:
+                continue
+            k = self.people.index(name)
+            audio = np.memmap(self.work / f"{i}.pcm", np.int16, "r")
+            gain = float(10 ** (-self.gain[k] / 20)) / 32767
+            use = (w == k) & (src >= 0)
+            for b in range(0, self.n, 3000):  # one minute at a time
+                e = min(self.n, b + 3000)
+                if not use[b:e].any():
+                    continue
+                weight = np.interp(np.arange(b * HOP_N, e * HOP_N), centres[max(0, b - 1):e + 1],
+                                   use[max(0, b - 1):e + 1].astype(np.float32)).astype(np.float32)
+                shift = np.where(src[b:e] >= 0, src[b:e] - np.arange(b, e), 0)
+                shift = np.repeat(shift, HOP_N) * HOP_N
+                at = np.clip(np.arange(b * HOP_N, e * HOP_N) + shift, 0, len(audio) - 1)
+                out[b * HOP_N:e * HOP_N] += weight * audio[at].astype(np.float32) * gain
+        return np.clip(out, -1.0, 1.0, out=out)
+
+    def who(self, words, eng, a, use_voices: bool):
+        """A speaker for every word, one per sentence: the mic that heard the sentence loudest. When two
+        mics are nearly equal, the voice itself decides."""
+        sents, picks, sure = sentences(words), [], {p: [] for p in self.people}
+        for idx in sents:
+            frames = np.concatenate([np.arange(int(words[i][0] / HOP), int(words[i][1] / HOP) + 1) for i in idx])
+            frames = frames[(frames >= 0) & (frames < self.n)]
+            if not len(frames):
+                frames = np.array([self.n - 1])
+            loud = frames[self.speech[frames]]
+            frames = loud if len(loud) else frames
+            power = np.mean(10 ** (self.level[:, frames] / 10), axis=1)
+            db = 10 * np.log10(power + 1e-12)
+            order = np.argsort(-db)
+            margin = float(db[order[0]] - db[order[1]])
+            span = (words[idx[0]][0], words[idx[-1]][1])
+            picks.append([int(order[0]), int(order[1]), margin, span])
+            if margin >= 6:
+                sure[self.people[order[0]]].append(span)
+        if use_voices:
+            prints = {p: eng.voiceprint(a, spans, budget=90.0) for p, spans in sure.items() if spans}
+            for pick in picks:
+                first, second, margin, (s, e) = pick
+                x, y = prints.get(self.people[first]), prints.get(self.people[second])
+                if margin < 3 and e - s >= 1.5 and x is not None and y is not None:
+                    v = eng.voiceprint(a, [(s, e)])
+                    if v is not None and float(v @ y) > float(v @ x) + 0.1:
+                        pick[0] = second
+        labels = [None] * len(words)
+        for idx, pick in zip(sents, picks):
+            for i in idx:
+                labels[i] = self.people[pick[0]]
+        return labels
+
+
+def write_audio(a: np.ndarray, out: Path, src: Path):
+    """Save the best-mic recording to listen along with in the app."""
+    if not shutil.which("ffmpeg"):
+        log("  (no ffmpeg: skipped the combined file for listening along)")
+        return None
+    name = f"{src.stem if src.suffix else src.name} - mix.m4a"
+    with subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "f32le", "-ar", str(SR), "-ac", "1",
+                           "-i", "pipe:0", "-c:a", "aac", "-b:a", "64k", str(out / name)],
+                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+        for i in range(0, len(a), SR * 60):
+            proc.stdin.write(a[i:i + SR * 60].tobytes())
+        proc.stdin.close()
+    if proc.returncode:
+        log("  (could not write the combined file for listening along)")
+        return None
+    log(f"  Wrote {out / name} to listen along with in the app")
+    return name
+
+
+def same_room(envs) -> bool:
+    """Mics at one table all hear everyone, so their loudness rises and falls together.
+    Discord tracks do the opposite: one is silent while another talks."""
+    order = sorted(range(len(envs)), key=lambda i: -len(envs[i]))
+    ref, others = envs[order[0]], [envs[i] for i in order[1:]]
+    scores = [align(ref, e)[0] for e in others]
+    return float(np.median(scores)) >= 0.3
+
+
+def transcribe_room(src: Path, files, envs, work: Path, eng: Engines, args):
+    log(f"Room mode: {len(files)} recordings of the same table")
+    room = Room(files, envs, work)
+    room.judge()
+    log("  mics: " + ", ".join(f"{p} {g:+.0f} dB" for p, g in zip(room.people, room.gain)))
+    a = room.best_audio()
+    wins = [w for s, e in eng.vad_spans(a) for w in split_long(a, s, e)]
+    words = eng.transcribe_words(a, wins)
+    labels = room.who(words, eng, a, not args.no_voiceprints)
+    raw, spans, cur = [], {}, None
+    for (ws, we, w), k in zip(words, labels):
+        if cur and cur["k"] == k and ws - cur["e"] < 1.5:
+            cur["t"] += " " + w
+            cur["e"] = we
+        else:
+            cur = {"s": ws, "e": we, "k": k, "t": w}
+            raw.append(cur)
+    for ln in raw:
+        ln["t"] = ln["t"][:1].upper() + ln["t"][1:]
+        spans.setdefault(ln["k"], []).append((ln["s"], ln["e"]))
+    args.listen = write_audio(a, Path(args.out), src)
+    args.room = True
+    return finish(src, room.duration, raw, spans, eng, lambda k: a, args,
+                  f"local · {args.asr} · one mic per person")
+
+
 # ----------------------------------------------------------------------------- transcript building
 def flatten(segs):
     """Make diarization segments non-overlapping: an interjection takes its moment, then the
@@ -356,6 +621,37 @@ def flatten(segs):
         else:
             out.append((a, b, k))
     return out
+
+
+def sentences(words, gap: float = 0.8, max_words: int = 45):
+    """Group word indexes into sentences: end at . ? ! or at a real pause."""
+    out, cur = [], []
+    for i, (ws, we, w) in enumerate(words):
+        if cur and (ws - words[cur[-1]][1] >= gap or len(cur) >= max_words):
+            out.append(cur)
+            cur = []
+        cur.append(i)
+        if w.endswith((".", "?", "!")):
+            out.append(cur)
+            cur = []
+    if cur:
+        out.append(cur)
+    return out
+
+
+def by_sentence(words, labels):
+    """One speaker per sentence, so a sentence is never split between two people. For every word,
+    returns the index of the word whose label it takes: the first word of whoever said most of it."""
+    take = list(range(len(words)))
+    for idx in sentences(words):
+        share, first = {}, {}
+        for i in idx:
+            share[labels[i]] = share.get(labels[i], 0.0) + max(words[i][1] - words[i][0], 0.05)
+            first.setdefault(labels[i], i)
+        winner = max(share, key=share.get)
+        for i in idx:
+            take[i] = first[winner]
+    return take
 
 
 def words_to_lines(words, segs):
@@ -379,16 +675,7 @@ def words_to_lines(words, segs):
     for i, k in enumerate(labels):  # words in silence the diarizer skipped: keep the neighbour's speaker
         if k is None:
             labels[i] = labels[i - 1] if i else next((x for x in labels if x is not None), segs[0][2])
-    i = 0
-    while i < len(labels):  # an island of <=2 words between the same speaker, mid-sentence, belongs to them
-        j = i
-        while j < len(labels) and labels[j] == labels[i]:
-            j += 1
-        if 0 < i and j < len(labels) and j - i <= 2 and labels[i - 1] == labels[j] \
-                and not words[i - 1][2].endswith((".", "?", "!")) and words[j][0] - words[j - 1][1] < 0.6:
-            for x in range(i, j):
-                labels[x] = labels[j]
-        i = j
+    labels = [labels[i] for i in by_sentence(words, labels)]
     lines, cur = [], None
     for (ws, we, w), k in zip(words, labels):
         if cur and cur["k"] == k and ws - cur["e"] < 1.5:
@@ -431,7 +718,7 @@ def load_voices(path: str | None):
     return data.get("model"), voices
 
 
-def match_voices(speakers, voices, threshold: float, margin: float = 0.05):
+def match_voices(speakers, voices, threshold: float, margin: float = 0.05, keep_names: bool = False):
     """Greedy best-first assignment of diarized speakers to enrolled voiceprints."""
     if not voices:
         return
@@ -452,6 +739,8 @@ def match_voices(speakers, voices, threshold: float, margin: float = 0.05):
         taken_v.add(j)
         v, sp = voices[j], speakers[i]
         runner_up = max([c["score"] for c in sp["candidates"] if c["name"] != v["name"]] or [0.0])
+        if keep_names and sp.get("name") and sp["name"].lower() != v["name"].lower():
+            continue  # the mic is the person; a different-sounding voice does not rename it
         sp["match"] = {"name": v["name"], "score": round(score, 3)}
         if score - runner_up < margin:  # two voices fit almost equally well: let the DM confirm
             sp["match"]["unsure"] = True
@@ -486,7 +775,7 @@ def finish(src: Path, duration: float, raw_lines, spk_spans, eng: Engines, a_by_
             log(f"  ! voices.json was made with {model}, this run uses {eng.emb_name}: skipping voice matching")
         else:
             thr = args.match_threshold if args.match_threshold is not None else EMBEDDERS[eng.emb_name][3]
-            match_voices(speakers, voices, thr)
+            match_voices(speakers, voices, thr, keep_names=getattr(args, "room", False))
     total = sum(talk.values()) or 1
     if speakers and not speakers[0]["name"] and talk[keys[0]] / total > 0.33:
         speakers[0]["guess"] = "DM"  # whoever talks most is usually the one behind the screen
@@ -537,6 +826,23 @@ def cmd_transcribe(args):
         with zipfile.ZipFile(src) as z:
             z.extractall(dest)
         files = sorted(p for p in dest.rglob("*") if p.suffix.lower() in AUDIO_EXT)
+    if len(files) > 1 and args.tracks != "separate":  # ------------- several mics at one table?
+        work = Path(args.out) / "_work"
+        work.mkdir(parents=True, exist_ok=True)
+        envs = []
+        for i, f in enumerate(files):  # decoded to disk, so four 5-hour tracks fit in memory
+            log(f"Reading {f.name} ...")
+            a = load_audio(f)
+            envs.append(loudness(a))
+            (np.clip(a, -1, 1) * 32767).astype(np.int16).tofile(work / f"{i}.pcm")
+            del a
+        try:
+            if args.tracks == "room" or same_room(envs):
+                doc = transcribe_room(src, files, envs, work, eng, args)
+                log(f"Done in {time.time() - t0:.0f}s")
+                return doc
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
     if len(files) > 1:  # ---------------------------------------- one file per speaker (Discord / Craig)
         log(f"Multi-track mode: {len(files)} tracks, one person each")
         tracks, raw, spans, dur = {}, [], {}, 0.0
@@ -686,6 +992,8 @@ def main():
     t.add_argument("input", help="audio/video file, a folder or .zip of per-speaker tracks")
     t.add_argument("--out", required=True, help="output folder")
     t.add_argument("--speakers", type=int, help="how many people talk (DM + players), if you know it")
+    t.add_argument("--tracks", default="auto", choices=["auto", "room", "separate"],
+                   help="for several files: room = mics at one table, separate = Discord/Craig (default: detected)")
     t.add_argument("--voices", help="voices.json exported from the app, to name known speakers")
     t.add_argument("--asr", default="parakeet-v2", choices=["parakeet-v2", "parakeet-v3"],
                    help="parakeet-v2: English (default); parakeet-v3: 25 European languages")

@@ -1,0 +1,6 @@
+# Session Scribe pipeline: free, local speech-to-text with speaker labels.
+# Models (about 700 MB) download on first run into ~/.cache/session-scribe/models (or $SCRIBE_MODELS).
+sherpa-onnx>=2.0.4,<3
+numpy>=1.26
+# Decodes audio when the ffmpeg program is not installed (ffmpeg is preferred).
+av>=12

@@ -917,10 +917,12 @@ function paintJob() {
 
 /* ======================================================================= lore changes: apply / undo */
 const pickF = (o, ks) => Object.fromEntries(ks.map(k => [k, o[k] === undefined ? null : clone(o[k])]));
+// the entry a change adds to. One the DM split off as its own (fresh) takes an exact name only, never a look-alike
+const targetOf = c => (c.entityId && ent(c.entityId)) || (c.fresh ? S.ents.find(x => [x.name, ...(x.aliases || [])].some(n => norm(n) === norm(c.entity))) : findEntity(c.entity, c.type)) || null;
 async function applyChange(id, over = {}) {
   const c = {...S.changes.find(x => x.id === id), ...over};
   if (PARTY_KINDS.includes(c.kind)) return applyParty(c);
-  let e = (c.entityId && ent(c.entityId)) || findEntity(c.entity, c.type), created = false, before = null;
+  let e = targetOf(c), created = false, before = null;
   if (!e) { e = {id: 'e-' + uid(), name: c.entity, type: c.type || 'lore', aliases: [], status: statuses(c.type)[0], attitude: '', summary: c.text || '', notes: '', tags: [], history: [], firstSeen: c.sid, pub: {known: true}, created: Date.now()}; created = true; }
   else { e = clone(e); before = pickF(e, ['status', 'attitude', 'level', 'holder', 'relations', 'lastSeen', 'profile']); before.known = typeof e.pub?.known === 'boolean' ? e.pub.known : null; }
   if (c.kind === 'status' || c.kind === 'quest') e.status = c.value || e.status;
@@ -982,9 +984,10 @@ function narrowPicker(m, listSel, qSel, tySel, all) {
   };
   $(qSel, m).oninput = fill; $(tySel, m).onchange = fill; fill();
 }
-// how an entry can sit inside another: a place, a faction's member, or an item that an entry holds; null when none fits
+// how an entry can sit inside another: a place, a faction's member or one of its places, or an item that an entry holds; null when none fits
 function putKind(t, p) {
   if (p.type === 'location' && SPOKES.place.includes(t)) return {kind: 'place', up: true};
+  if (t === 'location' && p.type === 'faction') return {kind: 'place', up: false}; // a faction's base, chapel or hideout
   if (t === 'item' && ['pc', 'npc', 'creature', 'faction'].includes(p.type)) return {kind: 'owner', up: false};
   if (p.type === 'faction' && ['pc', 'npc', 'creature', 'faction'].includes(t)) return {kind: 'member', up: true};
   return null;
@@ -1000,27 +1003,42 @@ async function renameChange(id) {
     if (!await save(`${P.ents(S.cid)}/${e2.id}`, e2)) return; upsert('ents', e2); }
   const done = {...c, entity: name}; upsert('changes', done); await save(`${P.changes(S.cid)}/${id}`, done); render();
 }
-// "Put inside…": applies the change under the name players know, then links it to a place (secret by default)
+// "Put inside…": applies the change under the name players know, then links it to a place or faction (secret by default).
+// A recap can file a new place under one already in the codex (a chapel in the hills under the church in town), so the DM can split it off here.
 async function putInside(id) {
   const c = S.changes.find(x => x.id === id); if (!c || c.state === 'applied') return;
-  const ct = (c.entityId && ent(c.entityId))?.type || c.type;
-  const places = S.ents.filter(p => p.id !== c.entityId && norm(p.name) !== norm(c.entity) && putKind(ct, p)).sort((a, b) => a.name.localeCompare(b.name));
-  if (!places.length) return toast('There is no place in the codex yet to put this inside.', 6000);
+  const twin = targetOf(c), ct = twin?.type || c.type;
+  const fits = own => S.ents.filter(p => (own || p.id !== twin?.id) && putKind(ct, p)).sort((a, b) => a.name.localeCompare(b.name));
+  if (!fits(!twin).length && !(twin && fits(true).length)) return toast('There is nothing in the codex yet to put this inside.', 6000);
   const pick = await modal(`<h2>Put “${esc(c.entity)}” inside…</h2>
-   <p class="sm mu" style="margin:0">Applies this change under the name players know, then links it to the place or group you pick. The link is secret, so players see it inside only once they learn it.</p>
-   <div class="grid2" style="margin-top:12px"><label class="f"><span>Inside</span><input type="search" name="pq" placeholder="Search by name" aria-label="Search by name"><select name="pty" aria-label="Type"><option value="">All types</option>${Object.entries(TYPES).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select><select name="parent" size="6">${places.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></label>
-   <label class="check" style="align-self:end"><input type="checkbox" name="secret" checked><span class="tiny">Secret</span></label></div>
+   <p class="sm mu" style="margin:0">Applies this change, then links it to the place or group you pick. A secret link shows players it is inside only once they learn it.</p>
+   ${twin ? `<p class="sm" style="margin:12px 0 0">This change would add to <b>${esc(twin.name)}</b> (${esc(TYPE1[twin.type] || twin.type)}), already in your codex.</p>
+   <label class="check"><input type="checkbox" name="own"><span class="sm">It is a different one: give it its own entry</span></label>
+   <label class="f" data-own hidden><span>Its name</span><input name="ownName" maxlength="120" placeholder="For example: Hill Chapel of Moradin"></label>` : ''}
+   <div class="grid2" style="margin-top:12px"><label class="f"><span>Inside</span><input type="search" name="pq" placeholder="Search by name" aria-label="Search by name"><select name="pty" aria-label="Type"><option value="">All types</option>${Object.entries(TYPES).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select><select name="parent" size="6"></select></label>
+   <div style="align-self:end"><label class="f"><span>What it is to them (optional)</span><input name="role" maxlength="60" placeholder="For example: place of worship"></label><label class="check"><input type="checkbox" name="secret" checked><span class="tiny">Secret</span></label></div></div>
    <div class="row end"><button class="btn" data-x>Cancel</button><button class="btn pri" data-ok>Apply inside</button></div>`,
-   (m, close) => { narrowPicker(m, '[name=parent]', '[name=pq]', '[name=pty]', places); $('[data-ok]', m).onclick = () => close({parent: $('[name=parent]', m).value, secret: $('[name=secret]', m).checked}); });
+   (m, close) => {
+     const own = $('[name=own]', m), list = () => narrowPicker(m, '[name=parent]', '[name=pq]', '[name=pty]', fits(!twin || own.checked));
+     list();
+     if (own) own.onchange = () => { $('[data-own]', m).hidden = !own.checked; list(); if (own.checked) $('[name=ownName]', m).focus(); };
+     $('[data-ok]', m).onclick = () => {
+       const parent = $('[name=parent]', m).value, name = own?.checked ? $('[name=ownName]', m).value.trim() : '';
+       if (own?.checked && !norm(name)) return toast('Give the new entry its own name.');
+       if (name && S.ents.some(x => [x.name, ...(x.aliases || [])].some(n => norm(n) === norm(name)))) return toast(`“${name}” is already in your codex. Give this one a different name.`, 6000);
+       if (!parent) return toast('Pick what it goes inside first.');
+       close({parent, name, role: $('[name=role]', m).value.trim(), secret: $('[name=secret]', m).checked});
+     };
+   });
   if (!pick) return;
-  if (!await applyChange(id)) return;
+  if (!await applyChange(id, pick.name ? {entity: pick.name, entityId: null, fresh: true} : {})) return;
   const done = S.changes.find(x => x.id === id), e0 = done?.entityId && ent(done.entityId), p = ent(pick.parent);
   if (!e0 || !p) return render();
-  const kd = putKind(e0.type, p) || {kind: 'place', up: true}, e = clone(e0), l = addLink(e, {to: p.id, name: p.name, kind: kd.kind, up: kd.up, secret: pick.secret, src: 'hand'});
-  if (!l) { toast(`${c.entity} is applied, but it can't be linked inside ${p.name}. Add the connection on its entry.`, 7000); return render(); }
+  const kd = putKind(e0.type, p) || {kind: 'place', up: true}, e = clone(e0), l = addLink(e, {to: p.id, name: p.name, kind: kd.kind, up: kd.up, role: pick.role, secret: pick.secret, src: 'hand'});
+  if (!l) { toast(`${done.entity} is applied, but it can't be linked inside ${p.name}. Add the connection on its entry.`, 7000); return render(); }
   upsert('ents', e); await save(`${P.ents(S.cid)}/${e.id}`, e);
   const marked = {...done, lk: {id: l.id, was: null, xid: l.xid || null}}; upsert('changes', marked); await save(`${P.changes(S.cid)}/${id}`, marked);
-  toast(`${c.entity} is now inside ${p.name}${pick.secret ? ', as a secret' : ''}.`, 5000); render();
+  toast(`${done.entity} is now inside ${p.name}${pick.secret ? ', as a secret' : ''}.`, 5000); render();
 }
 async function undoChange(id) {
   const c = S.changes.find(x => x.id === id), e = c && ent(c.entityId);

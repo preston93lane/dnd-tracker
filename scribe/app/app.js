@@ -221,7 +221,7 @@ function findEntity(name, type) {
   return score >= .75 ? best : null;
 }
 // what happened at the table, as opposed to what was read out of the DM's notes (src vault or notes)
-const tableHist = e => (e?.history || []).filter(h => h && h.src !== 'vault' && h.src !== 'notes');
+const tableHist = e => (e?.history || []).filter(h => h && h.src !== 'vault' && h.src !== 'notes' && h.src !== 'adj');
 // names for connections, stricter than findEntity: a family shares a surname, and "Lord Kendall" is never "Lady Kendall"
 const titleOf = x => norm(x).match(TITLES)?.[1] || '';
 let FN = {ents: null, m: null};
@@ -562,7 +562,7 @@ function codexBrief(text, limit = 12000, table = false) {
     let l;
     if (table && !known(e)) l = `${e.name} | ${e.type} | [not met yet]\n`;
     else if (table) { const v = pubEntity(e); l = `${e.name} | ${e.type} | ${v.status || '-'} | ${v.attitude || '-'}\n`; }
-    else l = `${e.name} | ${e.type} | ${e.status || '-'} | ${e.attitude || '-'}${Object.entries(e.scores || {}).filter(([k]) => trackOf(k)).map(([k, n]) => ` | ${trackOf(k).name} ${signed(n)}`).join('')}${e.aliases?.length ? ' | aka ' + e.aliases.join(', ') : ''}${!S.player && !known(e) ? ' | hidden from players' : ''}\n`;
+    else l = `${e.name} | ${e.type} | ${e.status || '-'} | ${e.attitude || '-'}${scoreTracks().filter(t => e.scores?.[t.id] != null).map(t => ` | ${t.name} ${scoreNum(t, openScore(e, t))}`).join('')}${e.aliases?.length ? ' | aka ' + e.aliases.join(', ') : ''}${!S.player && !known(e) ? ' | hidden from players' : ''}\n`;
     if (out.length + l.length > limit) break; out += l;
   }
   return out || '(empty: nothing recorded yet)';
@@ -578,8 +578,8 @@ function splitParts(lines, m, maxChars = 36000) {
   return parts.map(p => p.join('\n'));
 }
 const changeRules = (src = 'transcript') => `- kind "status": value is one of alive, dead, missing, captured, cursed, unknown (quests: active, completed, failed; places: known, visited, destroyed; items: owned, lost, destroyed; factions: active, disbanded, destroyed).
-- kind "attitude": an NPC's or faction's attitude toward the party; value one of ${ATT.join(', ')}. "Gains favor with X" with no number usually means one step friendlier.
-- kind "score": the DM gives a number to an NPC's or faction's standing ("plus one favor with Clara", "minus 3 with the Blackstones"); entity is who; track is one of: ${tracks().filter(t => t.kind === 'score').map(t => t.name).join(', ') || 'Favor'}; amount is the signed number (+1, -3). Use it only when a number is said.
+- kind "attitude": an NPC's or faction's attitude toward the party; value one of ${ATT.join(', ')}. A change in favor ("gains favor with X") is kind "score", not an attitude.
+- kind "score": the DM changes an NPC's or faction's standing ("plus one favor with Clara", "Brom's favor goes up", "minus 3 with the Blackstones"); entity is who; track is one of: ${tracks().filter(t => t.kind === 'score').map(t => t.name).join(', ') || 'Favor'}; amount is the signed number (+1, -3). When the DM says it goes up or down without a number, the amount is +1 or -1.
 - kind "tally": something the whole party keeps count of changes (${tracks().filter(t => t.kind !== 'score').map(t => t.kind === 'clock' ? `${t.name}: a clock of ${t.max}` : t.name).join('; ') || 'Gold'}): entity "the party"; track is its name; op "add" with amount the signed change ("the party gains 200 gold": +200; "you spend 50 gold": -50), or op "set" with amount the new value ("the ritual clock moves to 4 of 6": 4, max 6). A clock or count the DM names that is not in that list is fine: give its name, and max for a clock.
 - kind "item": the party as a group gains or uses up things it carries (potions, rations, torches, trade goods, keys): entity is the thing; amount is the signed count (gains two potions: +2; uses one: -1). A single named or magic item one character takes is kind "holder" instead. Money is kind "tally".
 - kind "todo": the DM tells themself to remember something for next session ("note for next time: Babbo owes the innkeeper"); entity "next session"; text is the reminder in a few words.
@@ -949,9 +949,9 @@ async function applyChange(id, over = {}) {
   if (c.kind === 'look') e.profile = {...cleanTraits(e.profile), ...cleanTraits(c.traits, e.type)};
   let delta = null;
   if (c.kind === 'score') {
-    const t = trackOf(c.track) || {}, cur = +(e.scores?.[c.track]) || 0, nv = clampT(t, cur + (+c.amount || 0));
+    const t = trackOf(c.track) || {id: c.track}, cur = scoreOf(e, t), nv = clampT(t, cur + (+c.amount || 0));
     delta = nv - cur; e.scores = {...(e.scores || {}), [c.track]: nv};
-    c.value = `${t.name || c.trackName || 'Score'} ${signed(+c.amount)} (now ${signed(nv)})`;
+    c.value = `${t.name || c.trackName || 'Score'} ${signed(+c.amount)} (now ${scoreNum(t, nv)})`;
   }
   let rid = null;
   if (c.kind === 'reveal') { const x = secretsOf(e).find(y => y.id === c.secretId); if (x && !x.revealed) { x.revealed = {sid: c.sid, no: c.no, at: c.at, cid: c.id}; rid = x.id; } }
@@ -1050,7 +1050,7 @@ async function undoChange(id) {
       const {known: k, pub: oldPub, secrets: oldSecrets, ...b} = c.before || {}, back = {...clone(e), ...b, history: rest, updated: Date.now()};
       if (c.before) { const pub = {...(e.pub || {})}, was = typeof k === 'boolean' ? k : oldPub?.known; if (typeof was === 'boolean') pub.known = was; else delete pub.known; back.pub = pub; }
       if (c.kind === 'reveal') back.secrets = secretsOf(e).map(x => x.id === c.secretId && x.revealed?.cid === c.id ? {...x, revealed: null} : x);
-      if (c.kind === 'score' && c.track) back.scores = {...(e.scores || {}), [c.track]: (+(e.scores?.[c.track]) || 0) - (+c.delta || 0)};
+      if (c.kind === 'score' && c.track) back.scores = {...(e.scores || {}), [c.track]: scoreOf(e, trackOf(c.track) || {id: c.track}) - (+c.delta || 0)};
       if (c.lk?.id) back.links = c.lk.was ? links(back).map(l => l.id === c.lk.id ? c.lk.was : l) : links(back).filter(l => l.id !== c.lk.id);
       if (c.lk?.xid) back.secrets = secretsOf(back).map(x => x.id === c.lk.xid && x.revealed?.cid === c.id ? {...x, revealed: null} : x);
       upsert('ents', back); await save(`${P.ents(S.cid)}/${e.id}`, back);
@@ -1065,12 +1065,31 @@ async function undoChange(id) {
 // Numbers the DM's callouts change. Scores (Favor) live on each codex entry; the party's counters (Gold), clocks,
 // what it carries and the DM's notes for next session live on the campaign, under party. Each change is a lore
 // change like any other: proposed with the recap, applied by the DM, and undone by reversing just its own step.
-const DEFAULT_TRACKS = [{id: 't-favor', name: 'Favor', kind: 'score', min: -10, max: 10, show: true}, {id: 't-gold', name: 'Gold', kind: 'counter', show: true}];
+const DEFAULT_TRACKS = [{id: 't-favor', name: 'Favor', kind: 'score', min: 1, max: 10, base: 5, show: true}, {id: 't-gold', name: 'Gold', kind: 'counter', show: true}];
 const tracks = () => Array.isArray(S.camp?.tracks) ? S.camp.tracks : DEFAULT_TRACKS;
 const trackOf = id => tracks().find(t => t.id === id);
 const party = () => S.camp?.party || {};
 const signed = n => (n > 0 ? '+' : '') + (+n || 0);
 const clampT = (t, v) => Math.max(t?.min ?? -Infinity, Math.min(t?.max ?? Infinity, Math.round(+v || 0)));
+// A score starts at its track's base: an entry with no number of its own stands there (Favor: 5, indifferent).
+const baseOf = t => +t?.base || 0;
+const scoreTracks = () => tracks().filter(t => t.kind === 'score');
+const scoreOf = (e, t) => +(e?.scores?.[t?.id] ?? baseOf(t)) || 0;
+const scored = (e, t) => e?.scores?.[t.id] != null || (!!baseOf(t) && ['npc', 'faction'].includes(e?.type));
+const scoreNum = (t, n) => baseOf(t) ? String(n) : signed(n);
+const FAVOR_WORDS = ['', 'Hatred', 'Hostile', 'Hostile', 'Unfavorable', 'Indifferent', 'Favorable', 'Friendly', 'Friendly', 'Devoted', 'Loves the party'];
+const scoreText = (t, n) => `${t.name} ${scoreNum(t, n)}${baseOf(t) === 5 && +t.min === 1 && +t.max === 10 ? ` · ${FAVOR_WORDS[n] || ''}` : ''}`;
+// the standing the table has seen: the DM's private changes (hidden history lines) taken back out
+const openScore = (e, t) => clampT(t, scoreOf(e, t) - (e?.history || []).filter(h => h && h.hidden && h.kind === 'score' && h.track === t.id).reduce((n, h) => n + (+h.delta || 0), 0));
+// a private change to a standing, on a copy of the entry: the number moves and a line only the DM sees says why
+function adjustScore(e, t, by, why) {
+  const cur = scoreOf(e, t), nv = clampT(t, cur + by), delta = nv - cur; if (!delta) return false;
+  const last = [...S.sessions].sort((a, b) => (+a.no || 0) - (+b.no || 0)).at(-1);
+  e.scores = {...(e.scores || {}), [t.id]: nv};
+  e.history = [...(e.history || []), {hid: 'h-' + uid(), kind: 'score', src: 'adj', hidden: true, track: t.id, delta, value: `${t.name} ${signed(delta)} (now ${scoreNum(t, nv)})`, text: String(why || '').trim().slice(0, 300) || 'Changed by the DM.', quote: '', sid: last?.id || null, no: last?.no ?? null, at: 0}];
+  e.updated = Date.now();
+  return true;
+}
 const findTrack = (name, score) => {
   const n = norm(name), list = tracks().filter(t => (t.kind === 'score') === !!score);
   return list.find(t => norm(t.name) === n) || (n ? list.find(t => norm(t.name).includes(n) || n.includes(norm(t.name))) : null) || null;
@@ -1149,7 +1168,7 @@ function tracksCard() {
   const p = party(), val = t => +(p.tally?.[t.id]) || 0;
   const row = t => `<div class="trow"><input name="name-${esc(t.id)}" value="${esc(t.name)}" aria-label="Track name" required>
     <select name="kind-${esc(t.id)}" aria-label="Kind of track"><option value="score"${t.kind === 'score' ? ' selected' : ''}>Per NPC or faction</option><option value="counter"${t.kind === 'counter' ? ' selected' : ''}>Party count</option><option value="clock"${t.kind === 'clock' ? ' selected' : ''}>Clock</option></select>
-    ${t.kind === 'score' ? `<span class="tiny mu">${esc(t.min ?? -10)} to ${esc(t.max ?? 10)}</span>` : `<label class="f inl"><span>Now</span><input name="val-${esc(t.id)}" type="number" value="${val(t)}"${t.kind === 'clock' ? ` min="0" max="${esc(t.max || 6)}"` : ''}></label>`}
+    ${t.kind === 'score' ? `<span class="tiny mu">${esc(t.min ?? 1)} to ${esc(t.max ?? 10)}${baseOf(t) ? `, starting at ${baseOf(t)}` : ''}</span>` : `<label class="f inl"><span>Now</span><input name="val-${esc(t.id)}" type="number" value="${val(t)}"${t.kind === 'clock' ? ` min="0" max="${esc(t.max || 6)}"` : ''}></label>`}
     ${t.kind === 'clock' ? `<label class="f inl"><span>of</span><input name="max-${esc(t.id)}" type="number" min="2" max="40" value="${esc(t.max || 6)}"></label>` : ''}
     <label class="check"><input type="checkbox" name="show-${esc(t.id)}"${t.show !== false ? ' checked' : ''}><span class="tiny">Players see it</span></label>
     <button type="button" class="btn small ghost dg" data-deltrack="${esc(t.id)}" aria-label="Remove ${esc(t.name)}">Remove</button></div>`;
@@ -1168,7 +1187,7 @@ function readTracks(f) { // the Tracks form, as tracks and the party's counts
   const ts = tracks().map(t => {
     const kind = ['score', 'counter', 'clock'].includes(g('kind-' + t.id)) ? g('kind-' + t.id) : t.kind, n = {...t, name: g('name-' + t.id) || t.name, kind, show: fd.has('show-' + t.id)};
     if (kind === 'clock') { n.min = 0; n.max = Math.max(2, Math.min(40, toInt(g('max-' + t.id)) || t.max || 6)); }
-    else if (kind === 'score') { n.min = t.kind === 'score' ? t.min ?? -10 : -10; n.max = t.kind === 'score' ? t.max ?? 10 : 10; }
+    else if (kind === 'score') { const was = t.kind === 'score'; n.min = was ? t.min ?? 1 : 1; n.max = was ? t.max ?? 10 : 10; n.base = was ? baseOf(t) : 5; }
     else { delete n.min; delete n.max; }
     if (kind !== 'score' && fd.has('val-' + t.id)) p.tally[t.id] = clampT(n, toInt(g('val-' + t.id)));
     return n;
@@ -1182,8 +1201,8 @@ function readTracks(f) { // the Tracks form, as tracks and the party's counts
 const cap = s => { s = String(s || ''); return s ? s[0].toUpperCase() + s.slice(1) : s; };
 const describe = c => {
   if (c.kind === 'score') {
-    const e = c.entityId && ent(c.entityId), t = trackOf(c.track), cur = +(e?.scores?.[c.track]) || 0, name = t?.name || c.trackName || 'Score';
-    return c.state === 'applied' ? `${name} ${signed(c.amount)}` : `${name} ${signed(c.amount)} (${signed(cur)} → ${signed(clampT(t, cur + (+c.amount || 0)))})`;
+    const e = c.entityId && ent(c.entityId), t = trackOf(c.track), cur = scoreOf(e, t), name = t?.name || c.trackName || 'Score';
+    return c.state === 'applied' ? `${name} ${signed(c.amount)}` : `${name} ${signed(c.amount)} (${scoreNum(t, cur)} → ${scoreNum(t, clampT(t, cur + (+c.amount || 0)))})`;
   }
   if (c.kind === 'tally') {
     const t = c.track && trackOf(c.track), name = t?.name || c.trackName, cur = t ? +(party().tally?.[t.id]) || 0 : 0, nv = clampT(t || (c.newTrack?.max ? {min: 0, max: c.newTrack.max} : {}), c.op === 'set' ? +c.amount : cur + (+c.amount || 0));
@@ -1232,9 +1251,10 @@ function pubEntity(e) {
 }
 // how someone feels about the party, in a word, from a standing the players may see; they never see the number itself
 const feeling = e => {
-  for (const t of tracks().filter(t => t.kind === 'score' && t.show !== false)) {
-    const n = +(e.scores?.[t.id]) || 0; if (!n) continue;
-    const r = n / Math.abs(n > 0 ? +t.max || 10 : +t.min || -10);
+  for (const t of scoreTracks().filter(t => t.show !== false)) {
+    if (e.scores?.[t.id] == null) continue;
+    const n = openScore(e, t) - baseOf(t); if (!n) continue;
+    const r = n / (Math.abs((n > 0 ? t.max ?? 10 : t.min ?? -10) - baseOf(t)) || 1);
     return r >= .9 ? 'allied' : r >= .5 ? 'helpful' : r > 0 ? 'friendly' : r <= -.5 ? 'hostile' : 'unfriendly';
   }
   return '';
@@ -1262,7 +1282,6 @@ async function saveEntryForm(f, quiet) {
   d.pub = {...(e0.pub || {}), known: fd.has('known'), summary: str('pubSummary')};
   if (fd.has('pubDescBox')) d.pub.desc = fd.has('pubDesc');
   if (fd.has('pubNameBox')) { const tn = str('pubTrueName'); if (tn) { d.pub.trueName = tn; d.pub.nameSecret = str('pubNameSecret') || null; } else { delete d.pub.trueName; delete d.pub.nameSecret; } }
-  for (const t of tracks().filter(t => t.kind === 'score')) if (fd.has('score-' + t.id)) { const v = str('score-' + t.id), sc = {...(d.scores || {})}; if (v === '') delete sc[t.id]; else sc[t.id] = clampT(t, toInt(v)); d.scores = sc; }
   const xs = secretsOf(e0).map(x => fd.has('sec-' + x.id) ? {...x, text: str('sec-' + x.id)} : x).filter(x => x.text);
   if (str('newSecret')) xs.push({id: 'k-' + uid(), text: str('newSecret'), revealed: null, created: Date.now()});
   d.secrets = xs;
@@ -2028,10 +2047,49 @@ function viewCodex() {
    <span class="chip${f.type === 'all' ? ' on' : ''}" data-ct="all">All ${S.ents.length}</span>${Object.entries(TYPES).filter(([t]) => counts[t]).map(([t, l]) => `<span class="chip${f.type === t ? ' on' : ''}" data-ct="${t}">${esc(l)} ${counts[t]}</span>`).join('')}
    ${hidden ? `<span class="chip${f.type === 'hidden' ? ' on' : ''}" data-ct="hidden">${EYE_OFF} Hidden from players ${hidden}</span>` : ''}</div>
    ${!S.ents.length ? (S.player ? `<div class="empty"><h2>The codex is empty</h2><p>It fills up as your party meets people, places and things.</p></div>` : `<div class="empty"><h2>The codex is empty</h2><p>It fills up as you approve lore changes. You can also add entries by hand, or import your existing notes (Obsidian or any text) and let Claude sort them into entries.</p></div>`) :
-   sel ? `<div class="codex one"><div>${S.player ? entryView(sel) : entryEditor(sel)}</div></div>` : `${miss ? `<div class="empty" style="margin-bottom:16px"><h2>${S.preview ? 'Your players can’t see this entry' : S.player ? 'That entry isn’t in your codex' : 'That entry isn’t in the codex'}</h2>${S.preview ? '<p>It is hidden from them. Go back to your view to show it to them.</p>' : ''}</div>` : ''}<div class="codex"><div class="elist">${groups.map(([t, l]) => `<h5>${esc(TYPES[t])}</h5>${l.map(e => `<a href="#entry-${esc(e.id)}" class="${sel && sel.id === e.id ? 'on' : ''}"><b>${!S.player && !pubSeen(e) ? EYE_OFF + ' ' : ''}${esc(e.name)}</b>${e.status && !['alive', 'known', 'active', 'owned'].includes(e.status) ? `<span class="tag ${esc(e.status)}">${esc(e.status)}</span>` : e.attitude ? `<span class="tag ${esc(e.attitude)}">${esc(e.attitude)}</span>` : (!S.player && scoreTag(e)) || '<span></span>'}<small>${esc(blurb(e))}</small></a>`).join('')}`).join('') || '<p class="mu" style="padding:14px">Nothing matches.</p>'}</div>
+   sel ? `<div class="codex one"><div>${S.player ? entryView(sel) : entryEditor(sel)}</div></div>` : `${miss ? `<div class="empty" style="margin-bottom:16px"><h2>${S.preview ? 'Your players can’t see this entry' : S.player ? 'That entry isn’t in your codex' : 'That entry isn’t in the codex'}</h2>${S.preview ? '<p>It is hidden from them. Go back to your view to show it to them.</p>' : ''}</div>` : ''}<div class="codex"><div class="elist">${groups.map(([t, l]) => `<h5>${esc(TYPES[t])}</h5>${l.map(e => `<a href="#entry-${esc(e.id)}" class="${sel && sel.id === e.id ? 'on' : ''}"><b>${!S.player && !pubSeen(e) ? EYE_OFF + ' ' : ''}${esc(e.name)}</b>${e.status && !['alive', 'known', 'active', 'owned'].includes(e.status) ? `<span class="tag ${esc(e.status)}">${esc(e.status)}</span>` : (!S.player && scoreTag(e)) || (e.attitude ? `<span class="tag ${esc(e.attitude)}">${esc(e.attitude)}</span>` : '<span></span>')}<small>${esc(blurb(e))}</small></a>`).join('')}`).join('') || '<p class="mu" style="padding:14px">Nothing matches.</p>'}</div>
    <div><div class="empty">Pick an entry to read${S.player ? '' : ' or edit'} it.</div></div></div>`}`;
 }
-const scoreTag = e => { const [k, n] = Object.entries(e.scores || {}).find(([k, n]) => trackOf(k) && n) || []; return k ? `<span class="tag ${n > 0 ? 'friendly' : 'hostile'}">${esc(trackOf(k).name)} ${esc(signed(n))}</span>` : ''; };
+const scoreTag = e => { const t = scoreTracks().find(t => scored(e, t)); if (!t) return ''; const n = scoreOf(e, t), d = n - baseOf(t); return `<span class="tag${d > 0 ? ' friendly' : d < 0 ? ' hostile' : ''}">${esc(t.name)} ${esc(scoreNum(t, n))}</span>`; };
+// a faction's members, for changing their standing along with it
+const membersOf = f => f.type !== 'faction' ? [] : [...new Map(connections(f).filter(c => c.kind === 'member' && c.other && c.other.type !== 'pc' && c.other.id !== f.id).map(c => [c.other.id, c.other])).values()];
+function favorBox(e) {
+  const list = scoreTracks().filter(t => ['npc', 'faction', 'creature'].includes(e.type) || e.scores?.[t.id] != null);
+  const facs = e.type === 'faction' ? [] : connections(e).filter(c => c.kind === 'member' && c.other?.type === 'faction').map(c => c.other);
+  return list.map(t => `<fieldset class="pubbox"><legend>${esc(t.name)}</legend>
+    <div class="row" style="justify-content:space-between"><b>${esc(scoreText(t, scoreOf(e, t)))}</b><button type="button" class="btn small" data-favor="${esc(t.id)}">Change ${esc(t.name.toLowerCase())}…</button></div>
+    ${facs.length ? `<p class="sm" style="margin:0">Their factions: ${facs.map(f => `<a href="#entry-${esc(f.id)}">${esc(f.name)}</a> ${esc(scoreNum(t, scoreOf(f, t)))}`).join(' · ')}</p>` : ''}
+    ${(e.history || []).filter(h => h.kind === 'score' && h.track === t.id).slice(-6).reverse().map(h => `<p class="tiny mu" style="margin:0">${h.no != null ? `Session ${esc(h.no)}: ` : ''}${esc(h.value)} · ${esc(h.text)}${h.src === 'adj' ? ` <button type="button" class="linkbtn" data-favundo="${esc(h.hid)}">Undo</button>` : ''}</p>`).join('')}
+    <p class="tiny mu" style="margin:0">What you change here is private: it doesn't move what players see.</p></fieldset>`).join('');
+}
+async function changeFavor(id, tid) {
+  const f = $('#entryForm'); if (f?.dataset.id === id && !await saveEntryForm(f, true)) return;
+  const e = ent(id), t = trackOf(tid); if (!e || !t) return;
+  const members = membersOf(e);
+  const row = x => `<label class="check"><input type="checkbox" name="who" value="${esc(x.id)}" checked><span class="sm">${esc(x.name)} <span class="mu">(${esc(scoreNum(t, scoreOf(x, t)))})</span></span></label>`;
+  const pick = await modal(`<h2>Change ${esc(t.name.toLowerCase())}: ${esc(e.name)}</h2>
+    <label class="f"><span>Add or take away</span><select name="by"><option value="">Choose…</option>${[-5, -4, -3, -2, -1, 1, 2, 3, 4, 5].map(n => `<option value="${n}">${signed(n)}</option>`).join('')}</select></label>
+    <label class="f"><span>Why (only you see this)</span><input name="why" maxlength="300"></label>
+    ${members.length ? `<div><p class="sm mu" style="margin:0">Who it changes. Untick anyone it doesn't touch.</p>${[e, ...members].map(row).join('')}</div>` : ''}
+    <div class="row end"><button class="btn" data-x>Cancel</button><button class="btn pri" data-ok>Change</button></div>`,
+    (m, close) => $('[data-ok]', m).onclick = () => {
+      const by = +$('[name=by]', m).value, who = members.length ? $$('[name=who]:checked', m).map(x => x.value) : [e.id];
+      if (!by) return toast('Choose how much to add or take away.');
+      if (!who.length) return toast('Tick who it changes.');
+      close({by, who, why: $('[name=why]', m).value});
+    });
+  if (!pick) return;
+  let n = 0;
+  for (const eid of pick.who) { const x = ent(eid); if (!x) continue; const d = clone(x); if (adjustScore(d, t, pick.by, pick.why) && await putEnt(d)) n++; }
+  toast(n ? `${t.name} ${signed(pick.by)} for ${n === 1 ? ent(pick.who[0])?.name || 'one entry' : `${n} entries`}.` : `${t.name} is already at its limit.`, 5000);
+  render(true); vaultSoon();
+}
+async function undoFavor(id, hid) {
+  const f = $('#entryForm'); if (f?.dataset.id === id && !await saveEntryForm(f, true)) return;
+  const e = ent(id), h = e?.history?.find(x => x.hid === hid && x.src === 'adj'), t = h && trackOf(h.track); if (!t) return;
+  const d = clone(e); d.history = d.history.filter(x => x.hid !== hid); d.scores = {...(d.scores || {}), [t.id]: clampT(t, scoreOf(e, t) - h.delta)}; d.updated = Date.now();
+  if (await putEnt(d)) { render(true); vaultSoon(); }
+}
 function entryEditor(e) {
   const all = (e.history || []).map((h, i) => ({...h, key: h.cid || h.rid || h.hid || 'i' + i})).sort((a, b) => (b.no ?? -1) - (a.no ?? -1) || (b.at || 0) - (a.at || 0));
   const hist = all.filter(h => h.kind !== 'interaction'), met = all.filter(h => h.kind === 'interaction');
@@ -2047,11 +2105,11 @@ function entryEditor(e) {
    ${['npc', 'faction', 'creature', 'pc'].includes(e.type) ? `<label class="f"><span>Attitude toward the party</span><select name="attitude"><option value="">—</option>${ATT.map(a => `<option${a === e.attitude ? ' selected' : ''}>${a}</option>`).join('')}</select></label>` : ''}
    ${e.type === 'pc' ? `<label class="f"><span>Level</span><input name="level" type="number" min="1" max="30" value="${esc(e.level || '')}"></label>` : ''}
    ${e.type === 'item' ? `<label class="f"><span>Held by</span><input name="holder" value="${esc(e.holder || '')}"></label>` : ''}
-   ${['npc', 'faction', 'creature'].includes(e.type) || Object.keys(e.scores || {}).length ? tracks().filter(t => t.kind === 'score').map(t => `<label class="f"><span>${esc(t.name)}${t.show === false ? ' (players don’t see it)' : ' (players see a feeling, never the number)'}</span><input name="score-${esc(t.id)}" type="number" min="${esc(t.min ?? -10)}" max="${esc(t.max ?? 10)}" value="${esc(e.scores?.[t.id] ?? '')}" placeholder="0"></label>`).join('') : ''}
    <label class="f"><span>Also known as (comma separated; players never see these)</span><input name="aliases" value="${esc((e.aliases || []).join(', '))}"></label></div>
    <label class="f"><span>Summary (yours: players never see it)</span><textarea name="summary" rows="4">${esc(e.summary || '')}</textarea></label>
    <label class="f"><span>DM notes (never shown to players)</span><textarea name="notes" rows="3">${esc(e.notes || '')}</textarea></label>
    ${(e.relations || []).length ? `<div class="sm"><b>Relationships:</b> ${e.relations.map(esc).join(' · ')}</div>` : ''}
+   ${favorBox(e)}
    ${traitsBox(e, v)}
    ${connBox(e)}
    <fieldset class="pubbox"><legend>What players know</legend>
@@ -2479,7 +2537,7 @@ function parseNote(rel, text, mtime) {
   const pcs = pcNames();
   const knownAs = String([fm['known as'], fm['known-as'], fm['known_as'], fm['player name'], fm['player-name']].find(v => v != null && String(v).trim()) ?? '').replace(/^\[\[|\]\]$/g, '').trim();
   return {rel, mtime: +mtime || 0, name, type, knownAs, aliases: noteAliases(fm, name), summary, notes: dropEmptyHeads(body).slice(0, 20000), spoilers: spoilers.slice(0, 40),
-    status: st, attitude: ATT.includes(att) ? att : '', known: pl === 'known' ? true : pl === 'hidden' ? false : null,
+    status: st, attitude: ATT.includes(att) ? att : '', favor: /^(10|[1-9])$/.test(String(fm.favor ?? '').trim()) ? +fm.favor : null, known: pl === 'known' ? true : pl === 'hidden' ? false : null,
     traits: cleanTraits(traits, type), links: lks.slice(0, 60), spoilerLinks: spoilerLinks.slice(0, 40), met: met.slice(0, 60).map(m => ({...m, with: pcs.filter(p => norm(m.text).includes(core(p).split(' ')[0]) && core(p).split(' ')[0].length > 2)}))};
 }
 const linkedTo = n => S.ents.find(e => e.vault?.path === n.rel);
@@ -2498,6 +2556,9 @@ function fromNote(e, n) { // an entry as the note says it is; the table's record
   d.aliases = [...new Set(n.aliases || [])].filter(x => norm(x) !== norm(d.name)).slice(0, 16); // the vault is the master copy: only the note's aliases
   d.summary = n.summary || ''; d.notes = n.notes;
   const met = tableHist(d).length, seen = e?.vault?.seen, now = seenOf(n);
+  // a favor number in the note: taken when the DM changed it there, or on a first read of an entry with none of its own
+  const fav = scoreTracks().find(t => baseOf(t) && norm(t.name) === 'favor');
+  if (fav && n.favor != null && (seen && 'favor' in seen ? now.favor !== seen.favor : d.scores?.[fav.id] == null)) adjustScore(d, fav, n.favor - scoreOf(d, fav), 'Set in your vault note.');
   const edited = k => !!seen && k in seen && norm(now[k]) !== norm(seen[k]); // the DM changed it in the note since Session Scribe last read or wrote it
   if ((!met || edited('status')) && statuses(d.type).includes(n.status)) d.status = n.status;
   if ((!met || edited('attitude')) && n.attitude) d.attitude = n.attitude;
@@ -2570,7 +2631,7 @@ function propKey(e, c) { // [property, role written beside the name] or null
     Members: /^(leader|head|master|grandmaster|chief|boss|ruler)$/.test(r) ? 'leader' : null, 'Owners and makers': /^(maker|creator|smith|forger|crafter)$|^(previous|former|past|old|original|first|late)\b/.test(r) ? null : 'owner'}[lab];
   return k && (PROP_KEYS[e.type] || []).includes(k) ? [k, ''] : null;
 }
-const seenOf = n => ({status: n.status || '', attitude: n.attitude || '', players: n.known == null ? '' : n.known ? 'known' : 'hidden', ...Object.fromEntries(TRAIT_KEYS.map(k => [k, n.traits?.[k] || '']))});
+const seenOf = n => ({status: n.status || '', attitude: n.attitude || '', favor: String(n.favor ?? ''), players: n.known == null ? '' : n.known ? 'known' : 'hidden', ...Object.fromEntries(TRAIT_KEYS.map(k => [k, n.traits?.[k] || '']))});
 const yq = v => { if (typeof v === 'number') return String(v); const s = String(v ?? '').replace(/\s+/g, ' ').trim(); return /^[\p{L}\p{N}][^:#"[\]{}]*$/u.test(s) && !/^(true|false|yes|no|null|on|off)$/i.test(s) && !/[\s,]$/.test(s) ? s : JSON.stringify(s); };
 const propLink = (name, role) => `[[${String(name).replace(/[[\]|#^]/g, ' ').replace(/\s+/g, ' ').trim()}]]${role ? ` (${role})` : ''}`;
 const DESC_LABEL = {race: 'Race', gender: 'Gender', age: 'Age', height: 'Height', build: 'Build', looks: 'Appearance', voice: 'Voice', symbol: 'Symbol', powers: 'What it does', goal: 'Goal', size: 'Size', kind: 'Kind', reward: 'Reward', role: 'Occupation'};
@@ -2620,7 +2681,7 @@ function noteProps(e, text = '') { // what the codex says, as [{key, val, syn, l
   if (e.type === 'quest' && pr.reward) put('reward', pr.reward, {fillOnly: true, syn: ['reward', 'rewards']});
   if (e.type === 'pc' && e.level) put('level', +e.level || e.level);
   if (e.holder) put('held-by', e.holder, {syn: ['held by', 'holder']});
-  for (const [id, n] of Object.entries(e.scores || {})) { const t = trackOf(id); if (t) put(String(t.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'score', +n || 0); }
+  for (const t of scoreTracks()) if (scored(e, t)) put(String(t.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'score', scoreOf(e, t));
   // connections; those the note already gives under its own keys (mother:, rivals:, …) stay there
   const managed = new Set(Object.values(LIST_SYN).flat().map(fmKey)), elsewhere = new Set();
   for (const [k0, v] of Object.entries(cur)) { const k = fmKey(k0), lk = fmLink(k, e.type); if (lk && !managed.has(k)) for (const item of arr(v)) for (const nm of wikiNames(item).length ? wikiNames(item) : [String(item).replace(/\(.*$/, '')]) { elsewhere.add(lk[0] + '|' + core(nm)); const t = findNamed(nm); if (t) elsewhere.add(lk[0] + '|#' + t.id); } }
@@ -2817,10 +2878,10 @@ function wikiLinker(selfId) { // text -> text with the first mention of each lin
 const sessLabel = s => `Session ${s.no}`;
 const sessLink = s => s?.vaultNote ? wl(s.vaultNote, sessLabel(s)) : s ? sessLabel(s) : '';
 function tableBlock(e, head = '## From the table') {
-  const h = [...tableHist(e)].sort(byTime); if (!h.length) return '';
+  const h = [...tableHist(e), ...(e.history || []).filter(x => x?.src === 'adj')].sort(byTime); if (!h.length) return '';
   const link = wikiLinker(e.id);
-  const st = [e.status && `**Status:** ${e.status}`, e.attitude && `**Attitude:** ${e.attitude}`, ...Object.entries(e.scores || {}).filter(([k]) => trackOf(k)).map(([k, n]) => `**${trackOf(k).name}:** ${signed(n)}`), e.level && `**Level:** ${e.level}`, e.holder && `**Held by:** ${e.holder}`, `**Players know it:** ${known(e) ? 'yes' : 'no'}`].filter(Boolean).join(' · ');
-  return `<!-- session-scribe:start (Session Scribe writes this block; edit above it) -->\n${head}\n${st}\n\n${h.map(x => { const s = sess(x.sid); return `- ${s ? `${sessLink(s)}${s.date ? ` (${s.date})` : ''}` : x.no != null ? `Session ${x.no}` : 'Between sessions'}${x.at ? ` ${hms(x.at)}` : ''}: ${x.kind === 'reveal' ? 'Spoiler learned: ' : ''}${link(String(x.text).replace(/\n+/g, ' '))}${x.hidden ? ' *(hidden from players)*' : ''}`; }).join('\n')}\n<!-- session-scribe:end -->\n`;
+  const st = [e.status && `**Status:** ${e.status}`, e.attitude && `**Attitude:** ${e.attitude}`, ...scoreTracks().filter(t => scored(e, t)).map(t => `**${t.name}:** ${scoreNum(t, scoreOf(e, t))}`), e.level && `**Level:** ${e.level}`, e.holder && `**Held by:** ${e.holder}`, `**Players know it:** ${known(e) ? 'yes' : 'no'}`].filter(Boolean).join(' · ');
+  return `<!-- session-scribe:start (Session Scribe writes this block; edit above it) -->\n${head}\n${st}\n\n${h.map(x => { const s = sess(x.sid); return `- ${s ? `${sessLink(s)}${s.date ? ` (${s.date})` : ''}` : x.no != null ? `Session ${x.no}` : 'Between sessions'}${x.at ? ` ${hms(x.at)}` : ''}: ${x.kind === 'reveal' ? 'Spoiler learned: ' : x.src === 'adj' ? `${x.value}. ` : ''}${link(String(x.text).replace(/\n+/g, ' '))}${x.hidden ? ' *(hidden from players)*' : ''}`; }).join('\n')}\n<!-- session-scribe:end -->\n`;
 }
 const withBlock = (text, block, type) => { // at the end of the note; a quest's at the end of its "The party's progress" section
   const base = String(text).replace(BLOCK_RX, '\n').replace(/\s+$/, ''); if (!block) return base + '\n';
@@ -3770,7 +3831,7 @@ ${base}`
     {name: 'search_party_notes', description: 'Search the notes players shared with the whole party (the DM reads them too) for words or a name. Returns up to 10 notes with their authors.', inputSchema: {type: 'object', properties: {query: {type: 'string'}}, required: ['query']},
       execute: ({query}) => { const qn = norm(query), hits = PN.list.filter(n => !qn || norm(`${n.title} ${n.body}`).includes(qn)).slice(0, 10); return hits.length ? hits.map(n => ({title: noteTitle(n), by: pnName(n), session: n.sid ? sess(n.sid)?.no ?? null : null, text: String(n.body).slice(0, 1500)})) : 'No matching party notes'; }},
     {name: 'get_entry', description: 'Read one codex entry in full: summary, DM notes, secrets, what players know and its dated history. Input: the entry name.', inputSchema: {type: 'object', properties: {name: {type: 'string'}}, required: ['name']},
-      execute: ({name}) => { const e = findEntity(String(name)); if (!e) throw new Error('No entry by that name'); return {name: e.name, type: e.type, status: e.status, attitude: e.attitude, level: e.level, holder: e.holder, standing: Object.fromEntries(Object.entries(e.scores || {}).filter(([k]) => trackOf(k)).map(([k, n]) => [trackOf(k).name, n])), aliases: e.aliases, summary: e.summary, notes: e.notes, relations: e.relations, description: e.profile || {},
+      execute: ({name}) => { const e = findEntity(String(name)); if (!e) throw new Error('No entry by that name'); return {name: e.name, type: e.type, status: e.status, attitude: e.attitude, level: e.level, holder: e.holder, standing: Object.fromEntries(scoreTracks().filter(t => !S.player && scored(e, t)).map(t => [`${t.name} (${t.min} to ${t.max}, starts at ${baseOf(t)})`, scoreOf(e, t)])), aliases: e.aliases, summary: e.summary, notes: e.notes, relations: e.relations, description: e.profile || {},
         connections: connections(e).map(c => `${connLabel(e, c)}: ${c.name}${c.role ? ` (${c.role})` : ''}${c.l.secret ? ' [secret]' : ''}${c.own ? '' : ` (from ${c.name}'s entry)`}`),
         with_the_party: (e.history || []).filter(h => h.kind === 'interaction').map(h => `${h.no != null ? `S${h.no}` : 'notes'}: ${h.text}${h.with?.length ? ` (with ${h.with.join(', ')})` : ''}${h.hidden ? ' (players do not know this record)' : ''}`).slice(-30), players_know_it: known(e), ...(e.type === 'quest' && known(e) ? {party_plan: planText(e.id) || '(none yet)'} : {}), summary_for_players: e.pub?.summary || '', secrets: secretsOf(e).map(x => `${x.revealed ? `[revealed${x.revealed.no != null ? ' in session ' + x.revealed.no : ''}] ` : '[not revealed] '}${x.text}`), history: (e.history || []).map(h => `S${h.no} ${hms(h.at)}: ${h.text}${h.hidden ? ' (hidden from players)' : ''}`).slice(-30)}; }},
     {name: 'search_transcripts', description: 'Search every session transcript for words or a name. Returns up to 25 matching lines with session number, time and speaker.', inputSchema: {type: 'object', properties: {query: {type: 'string'}}, required: ['query']},
@@ -3927,6 +3988,8 @@ document.addEventListener('click', async e => {
   if (d.reveal) return revealDialog(fid(), d.reveal);
   if (d.unreveal) return hideSecret(fid(), d.unreveal);
   if (d.facthide) return toggleFact(fid(), d.facthide);
+  if (d.favor) return changeFavor(fid(), d.favor);
+  if (d.favundo) return undoFavor(fid(), d.favundo);
   if (d.unlink) return entryEdit(fid(), e => {
     const l = links(e).find(x => x.id === d.unlink); if (!l) return false;
     e.links = links(e).filter(x => x.id !== l.id);
@@ -4057,6 +4120,7 @@ async function mergeInto(aId, bId, opts = null) { // a's history, names and spoi
   b.summary = b.summary || a.summary;
   if (!hadHist) for (const k of ['status', 'attitude', 'level', 'holder']) if (a[k]) b[k] = a[k]; // what the table settled is newer than prep
   b.relations = [...new Set([...(b.relations || []), ...(a.relations || [])])];
+  for (const t of scoreTracks()) if (a.scores?.[t.id] != null) b.scores = {...(b.scores || {}), [t.id]: clampT(t, scoreOf(b, t) + scoreOf(a, t) - baseOf(t))};
   // what the table settled is newer than prep: descriptions and connections from a session win over the DM's notes
   b.profile = !hadHist && tableHist(a).length ? {...cleanTraits(b.profile), ...cleanTraits(a.profile)} : {...cleanTraits(a.profile), ...cleanTraits(b.profile)};
   for (const l of links(a)) {

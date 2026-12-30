@@ -239,8 +239,10 @@ function findNamed0(name, type) {
   const same = S.ents.filter(e => names(e).some(x => core(x) === c && (!t1 || !titleOf(x) || titleOf(x) === t1)));
   if (same.length) { const f = same.filter(fits); return same.length === 1 ? same[0] : f.length === 1 ? f[0] : null; }
   if (!c.includes(' ')) return null;
-  const e = findEntity(name, type); // a misspelled full name: as many words, a letter or two apart
-  return e && names(e).some(x => core(x).split(' ').length === c.split(' ').length && lev(core(x), c) <= (c.length > 8 ? 2 : 1)) && names(e).every(x => !t1 || !titleOf(x) || titleOf(x) === t1) ? e : null;
+  // a misspelled full name: as many words, a letter or two apart. Every entry is tried: a lookup by best score
+  // stops at another entry that only shares the first word ("Silvershores Town Guard" for "Silvershores Citizen")
+  const close = S.ents.filter(e => names(e).some(x => core(x).split(' ').length === c.split(' ').length && lev(core(x), c) <= (c.length > 8 ? 2 : 1)) && names(e).every(x => !t1 || !titleOf(x) || titleOf(x) === t1));
+  const f = close.filter(fits); return f.length === 1 ? f[0] : !f.length && close.length === 1 ? close[0] : null;
 }
 // a link's other end: by id, else by name (a note can name someone the codex gets later)
 const linkTo = (l, holder) => (l.to && ent(l.to)) || (l.name ? findNamed(l.name, HUB[l.kind] && linkUp(l, holder, null) ? HUB[l.kind] : null) : null) || null;

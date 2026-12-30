@@ -15,6 +15,10 @@ It costs nothing to run:
 
 **Open the app:** https://claude.ai/artifact/3Vg8y2x8WKc5ZNypvnUSBW (private to you until you share it).
 
+**Working on the app:** the published artifact is what players use, and it can be newer than
+[`app/`](app/). Before editing, copy `app.js` and `index.html` from the artifact into `app/`, and
+after publishing, commit them here.
+
 ## How a session gets in
 
 ```

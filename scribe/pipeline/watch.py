@@ -2,13 +2,15 @@
 """Watch a folder (such as one in Google Drive) and transcribe each new session recording.
 
 Name each recording with its session number, for example "Session 12.m4a", "12.m4a" or
-"session12 craig.zip". The watcher checks the folder every minute. When a recording has
+"session12 craig.zip". Or make a folder per session ("Session 12") and put one recording per person
+in it, named for them ("Brin.m4a", "DM.m4a"). The watcher checks the folder every minute. When a recording has
 finished arriving, it runs scribe.py transcribe on it and writes the result to
 
     <folder>/Transcripts/Session 12/transcript.json
 
 which you then drop into Session Scribe's "Add a session". A recording is transcribed once:
-delete its Transcripts folder to do it again. If one fails, the reason is saved in that folder
+delete its Transcripts folder to do it again. A session folder is also done again when its recordings
+change, so a late upload is picked up on the next check. If one fails, the reason is saved in that folder
 as error.txt, and it is tried again only when the recording changes.
 
 Examples
@@ -77,7 +79,31 @@ def settled(path: Path, seen: dict[Path, tuple[int, float]], wait: float) -> boo
     return now - prev[1] >= wait
 
 
+def tracks(rec: Path) -> list[Path]:
+    """The recordings that make up one session: the file itself, or everyone's files in a session folder."""
+    if not rec.is_dir():
+        return [rec]
+    return sorted(p for p in rec.iterdir() if p.is_file() and p.suffix.lower() in RECORDING_EXT - {".zip"}
+                  and not p.name.startswith((".", "~")))
+
+
+def listing(rec: Path) -> str:
+    return "".join(f"{p.name}\t{p.stat().st_size}\n" for p in tracks(rec))
+
+
+def is_session(p: Path) -> bool:
+    if p.name.startswith((".", "~")):
+        return False
+    if p.is_dir():  # at least two people, and a number, so other folders are left alone
+        return p.name != OUT_DIR and session_number(p) is not None and len(tracks(p)) >= 2
+    return p.is_file() and p.suffix.lower() in RECORDING_EXT
+
+
 def needs_work(rec: Path, out: Path) -> bool:
+    if rec.is_dir() and (out / "sources.txt").is_file():
+        if (out / "sources.txt").read_text(encoding="utf-8") != listing(rec):
+            return True  # someone's recording arrived or changed since last time
+        return not ((out / "transcript.json").is_file() or (out / "error.txt").is_file())
     if (out / "transcript.json").is_file():
         return False
     err = out / "error.txt"
@@ -88,13 +114,16 @@ def needs_work(rec: Path, out: Path) -> bool:
 
 def transcribe(rec: Path, out: Path, speakers: int | None, voices: Path | None, extra: list[str]) -> bool:
     out.mkdir(parents=True, exist_ok=True)
+    sources = listing(rec) if rec.is_dir() else None  # taken now, so a file that lands meanwhile counts as new
     cmd = [sys.executable, str(SCRIBE), "transcribe", str(rec), "--out", str(out)]
-    if speakers and rec.suffix.lower() != ".zip":  # a Craig zip has one track per person
+    if speakers and not rec.is_dir() and rec.suffix.lower() != ".zip":  # those have one track per person
         cmd += ["--speakers", str(speakers)]
     if voices:
         cmd += ["--voices", str(voices)]
     cmd += extra
     log(f"Transcribing {rec.name} -> {out}")
+    if sources is not None:
+        log("  recordings from: " + ", ".join(p.stem for p in tracks(rec)))
     if voices:
         log(f"  using known voices from {voices}")
     start = time.monotonic()
@@ -105,6 +134,8 @@ def transcribe(rec: Path, out: Path, speakers: int | None, voices: Path | None, 
             print("  " + line.rstrip(), flush=True)
             tail = (tail + [line.rstrip()])[-40:]
         code = proc.wait()
+    if sources is not None:
+        (out / "sources.txt").write_text(sources, encoding="utf-8")
     mins = (time.monotonic() - start) / 60
     if code == 0 and (out / "transcript.json").is_file():
         (out / "error.txt").unlink(missing_ok=True)
@@ -140,8 +171,7 @@ def main() -> None:
     log(f"Checking {root} once." if a.once else f"Watching {root} (every {a.interval} s). Press Ctrl+C to stop.")
 
     while True:
-        recs = sorted(p for p in root.iterdir()
-                      if p.is_file() and p.suffix.lower() in RECORDING_EXT and not p.name.startswith((".", "~")))
+        recs = sorted(p for p in root.iterdir() if is_session(p))
         waiting = []
         for rec in recs:
             out = out_folder(root, rec)
@@ -152,7 +182,9 @@ def main() -> None:
                 log(f"No session number in '{rec.name}': its transcript goes in '{out.name}'.")
             # wait until a file has finished syncing: with --once, skip one that changed in the last
             # --settle seconds (the next run takes it); otherwise watch until it stops changing
-            if (time.time() - rec.stat().st_mtime >= a.settle) if a.once else settled(rec, seen, a.settle):
+            ready = [time.time() - f.stat().st_mtime >= a.settle if a.once else settled(f, seen, a.settle)
+                     for f in tracks(rec)]
+            if all(ready):
                 waiting.append((rec, out))
         for rec, out in waiting:
             transcribe(rec, out, a.speakers, find_voices(root, a.voices), extra)

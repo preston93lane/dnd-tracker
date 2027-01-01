@@ -52,7 +52,9 @@ recording ──► pipeline (local, free) ──► transcript.json ──► a
      recording with its session number ("Session 12.m4a", or a Craig zip such as
      "session12 craig.zip") and put it in a Drive folder. Double-click [`pipeline/watch-drive.bat`](pipeline/watch-drive.bat) once: it asks for the folder
      and how many people talk, remembers them (`watch-drive.bat setup` asks again), and checks the
-     folder. Then run it from Task Scheduler every night. It skips recordings still syncing (changed in the last
+     folder. Then run it from Task Scheduler every night. A folder per session works too: make "Session 12", have everyone upload their own
+     recording into it (`Brin.m4a`, `DM.m4a`), and it is transcribed with no zipping. If a late upload
+     arrives after that, the next run transcribes the folder again. It skips recordings still syncing (changed in the last
      10 minutes), logs to `Session Scribe log.txt` in the folder, and writes
      `Transcripts/Session 12/transcript.json` next to it. Each recording is transcribed once (delete
      its Transcripts folder to redo it); a failure leaves `error.txt` there. Put `voices.json` in the
